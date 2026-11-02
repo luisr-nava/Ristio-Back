@@ -1,0 +1,61 @@
+import {
+  Column,
+  CreateDateColumn,
+  Entity,
+  Index,
+  JoinColumn,
+  ManyToOne,
+  PrimaryGeneratedColumn,
+  UpdateDateColumn,
+} from 'typeorm';
+import { User } from '../../auth/entities/user.entity.js';
+
+@Index(['ownerId'], { unique: true })
+@Entity('restaurant')
+export class Restaurant {
+  @PrimaryGeneratedColumn('uuid')
+  id: string;
+
+  @Column()
+  name: string;
+
+  @Column({ length: 2 })
+  countryCode: string;
+
+  @Column({ length: 3 })
+  currencyCode: string;
+
+  @Column()
+  timezone: string;
+
+  @Column({ type: 'varchar', nullable: true, length: 500 })
+  address?: string | null;
+
+  @Column({ type: 'varchar', nullable: true, length: 32 })
+  phone?: string | null;
+
+  @Column({ type: 'varchar', nullable: true, length: 254 })
+  businessEmail?: string | null;
+
+  @Column({ type: 'varchar', nullable: true, length: 100 })
+  taxId?: string | null;
+
+  @Column({ type: 'varchar', nullable: true, length: 2048 })
+  imageUrl?: string | null;
+
+  @Column({ type: 'varchar', nullable: true, length: 512 })
+  imagePublicId?: string | null;
+
+  @Column({ type: 'uuid' })
+  ownerId: string;
+
+  @ManyToOne(() => User, { nullable: false, onDelete: 'CASCADE' })
+  @JoinColumn({ name: 'ownerId' })
+  owner: User;
+
+  @CreateDateColumn({ type: 'timestamptz' })
+  createdAt: Date;
+
+  @UpdateDateColumn({ type: 'timestamptz' })
+  updatedAt: Date;
+}

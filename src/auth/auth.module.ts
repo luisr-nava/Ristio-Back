@@ -12,6 +12,7 @@ import { PasswordResetToken } from './entities/password-reset-token.entity.js';
 import { User } from './entities/user.entity.js';
 import { JwtAuthGuard } from './guards/jwt-auth.guard.js';
 import { JwtStrategy } from './strategies/jwt.strategies.js';
+import { Restaurant } from '../restaurants/entities/restaurant.entity.js';
 
 @Module({
   imports: [
@@ -20,6 +21,7 @@ import { JwtStrategy } from './strategies/jwt.strategies.js';
       AuthIdentity,
       EmailVerificationToken,
       PasswordResetToken,
+      Restaurant,
     ]),
     EmailModule,
     PassportModule.register({ defaultStrategy: 'jwt' }),
@@ -30,5 +32,6 @@ import { JwtStrategy } from './strategies/jwt.strategies.js';
   ],
   controllers: [AuthController],
   providers: [AuthService, JwtStrategy, JwtAuthGuard],
+  exports: [AuthService],
 })
 export class AuthModule {}

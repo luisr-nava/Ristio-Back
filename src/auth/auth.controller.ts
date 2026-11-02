@@ -6,6 +6,8 @@ import {
   Patch,
   Param,
   Delete,
+  Req,
+  UseGuards,
 } from '@nestjs/common';
 import { AuthService } from './auth.service.js';
 import { UpdateAuthDto } from './dto/update-auth.dto.js';
@@ -16,6 +18,8 @@ import { ForgotPasswordDto } from './dto/forgot-password.dto.js';
 import { ResendVerificationDto } from './dto/resend-verification.dto.js';
 import { ResetPasswordDto } from './dto/reset-password.dto.js';
 import { VerifyEmailDto } from './dto/verify-email.dto.js';
+import { User } from './entities/user.entity.js';
+import { JwtAuthGuard } from './guards/jwt-auth.guard.js';
 
 @Controller('auth')
 export class AuthController {
@@ -29,6 +33,12 @@ export class AuthController {
   @Post('google')
   authenticateWithGoogle(@Body() googleAuthDto: GoogleAuthDto) {
     return this.authService.authenticateWithGoogle(googleAuthDto.idToken);
+  }
+
+  @Get('me')
+  @UseGuards(JwtAuthGuard)
+  me(@Req() request: { user: User }) {
+    return this.authService.getAuthenticatedSession(request.user);
   }
 
   @Post('login')

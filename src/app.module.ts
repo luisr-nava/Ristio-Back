@@ -3,6 +3,7 @@ import { ConfigModule, ConfigService } from '@nestjs/config';
 import { ScheduleModule } from '@nestjs/schedule';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { AuthModule } from './auth/auth.module.js';
+import { RestaurantsModule } from './restaurants/restaurants.module.js';
 import { typeORMConfig } from './config/typeorm.config.js';
 
 @Module({
@@ -14,6 +15,7 @@ import { typeORMConfig } from './config/typeorm.config.js';
     }),
     ScheduleModule.forRoot(),
     AuthModule,
+    RestaurantsModule,
   ],
   // controllers: [AppController],
   // providers: [AppService],

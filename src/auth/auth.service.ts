@@ -19,6 +19,7 @@ import { AuthIdentity } from './entities/auth-identity.entity.js';
 import { EmailVerificationToken } from './entities/email-verification-token.entity.js';
 import { PasswordResetToken } from './entities/password-reset-token.entity.js';
 import { User } from './entities/user.entity.js';
+import { Restaurant } from '../restaurants/entities/restaurant.entity.js';
 import { EmailService } from '../email/email.service.js';
 import {
   createHash,
@@ -57,6 +58,8 @@ export class AuthService {
     private readonly verificationTokenRepository: Repository<EmailVerificationToken>,
     @InjectRepository(PasswordResetToken)
     private readonly passwordResetTokenRepository: Repository<PasswordResetToken>,
+    @InjectRepository(Restaurant)
+    private readonly restaurantRepository: Repository<Restaurant>,
     private readonly dataSource: DataSource,
     private readonly jwtService: JwtService,
     private readonly emailService: EmailService,
@@ -95,13 +98,7 @@ export class AuthService {
       throw error;
     }
 
-    await this.sendInitialVerificationEmail(savedUser);
-
-    return {
-      message:
-        'Usuario creado correctamente. Se ha enviado un código de verificación a tu email.',
-      userId: savedUser.id,
-    };
+    return this.buildAuthenticationResponse(savedUser);
   }
 
   async authenticateWithGoogle(idToken: string) {
@@ -113,16 +110,8 @@ export class AuthService {
       : await this.createGoogleUser(googleUser);
     const { user } = googleAccount;
 
-    if (googleAccount.created) {
-      await this.sendInitialVerificationEmail(user);
-    }
-
     if (!user.isActive) {
       throw new UnauthorizedException('Usuario desactivado');
-    }
-
-    if (!user.isVerify) {
-      this.throwEmailVerificationRequired();
     }
 
     return this.buildAuthenticationResponse(user);
@@ -159,10 +148,6 @@ export class AuthService {
         code: 'USER_INACTIVE',
         message: 'Esta cuenta se encuentra desactivada.',
       });
-    }
-
-    if (!user.isVerify) {
-      this.throwEmailVerificationRequired();
     }
 
     return this.buildAuthenticationResponse(user);
@@ -364,8 +349,11 @@ export class AuthService {
 
   async resendVerification(email: string) {
     const user = await this.findUserByEmail(this.normalizeEmail(email));
+    const restaurant = user
+      ? await this.restaurantRepository.findOne({ where: { ownerId: user.id } })
+      : null;
 
-    if (user && user.isActive && !user.isVerify) {
+    if (user && restaurant && user.isActive && !user.isVerify) {
       try {
         const codeSent = await this.sendVerificationCodeEmail(user, true);
         if (!codeSent) {
@@ -391,19 +379,104 @@ export class AuthService {
       .getOne();
   }
 
+  async getAuthenticatedSession(user: User) {
+    const restaurant = await this.restaurantRepository.findOne({
+      where: { ownerId: user.id },
+    });
+    const onboarding = this.buildOnboardingState(user, restaurant);
+
+    return {
+      user: this.toUserResponse(user),
+      restaurant: restaurant ? this.toRestaurantResponse(restaurant) : null,
+      onboarding,
+      canAccessFull: onboarding.completed,
+    };
+  }
+
+  async getOnboardingState(userId: string) {
+    const user = await this.authRepository.findOne({ where: { id: userId } });
+    if (!user) {
+      throw new UnauthorizedException('Usuario no encontrado');
+    }
+
+    const restaurant = await this.restaurantRepository.findOne({
+      where: { ownerId: user.id },
+    });
+    return this.buildOnboardingState(user, restaurant);
+  }
+
+  async sendOnboardingVerificationCode(userId: string): Promise<void> {
+    const user = await this.authRepository.findOne({ where: { id: userId } });
+    if (!user || !user.isActive || user.isVerify) {
+      return;
+    }
+
+    const restaurant = await this.restaurantRepository.findOne({
+      where: { ownerId: user.id },
+    });
+    if (!restaurant) {
+      return;
+    }
+
+    try {
+      const codeSent = await this.sendVerificationCodeEmail(user, false);
+      if (!codeSent) {
+        this.logger.debug(
+          'Onboarding OTP was not activated after restaurant creation.',
+        );
+      }
+    } catch {
+      this.logger.warn('Onboarding OTP could not be sent after restaurant creation.');
+    }
+  }
+
   private async buildAuthenticationResponse(user: User) {
+    const session = await this.getAuthenticatedSession(user);
     const accessToken = await this.jwtService.signAsync({ sub: user.id });
 
     return {
       accessToken,
       tokenType: 'Bearer',
-      user: {
-        id: user.id,
-        name: user.fullName,
-        email: user.email,
-        image: user.profileImage ?? null,
-        emailVerified: user.isVerify,
-      },
+      ...session,
+    };
+  }
+
+  private buildOnboardingState(user: User, restaurant: Restaurant | null) {
+    if (!restaurant) {
+      return { step: 2, completed: false, restaurantId: null };
+    }
+
+    if (!user.isVerify) {
+      return { step: 3, completed: false, restaurantId: restaurant.id };
+    }
+
+    return { step: null, completed: true, restaurantId: restaurant.id };
+  }
+
+  private toUserResponse(user: User) {
+    return {
+      id: user.id,
+      name: user.fullName,
+      email: user.email,
+      image: user.profileImage ?? null,
+      emailVerified: user.isVerify,
+    };
+  }
+
+  private toRestaurantResponse(restaurant: Restaurant) {
+    return {
+      id: restaurant.id,
+      name: restaurant.name,
+      countryCode: restaurant.countryCode,
+      currencyCode: restaurant.currencyCode,
+      timezone: restaurant.timezone,
+      address: restaurant.address ?? null,
+      phone: restaurant.phone ?? null,
+      businessEmail: restaurant.businessEmail ?? null,
+      taxId: restaurant.taxId ?? null,
+      image: restaurant.imageUrl ?? null,
+      createdAt: restaurant.createdAt,
+      updatedAt: restaurant.updatedAt,
     };
   }
 
