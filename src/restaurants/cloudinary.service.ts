@@ -49,14 +49,34 @@ export class CloudinaryService {
     });
   }
 
-  async removeRestaurantImage(publicId: string): Promise<void> {
+  async removeRestaurantImage(
+    restaurantId: string,
+    publicId: string,
+  ): Promise<boolean> {
+    if (!this.belongsToRestaurant(restaurantId, publicId)) {
+      this.logger.warn('Refused to remove an image outside the restaurant folder.');
+      return false;
+    }
+
     try {
-      await cloudinary.uploader.destroy(publicId, {
+      const result = await cloudinary.uploader.destroy(publicId, {
         resource_type: 'image',
         invalidate: true,
       });
+
+      const removed = result.result === 'ok' || result.result === 'not found';
+      if (!removed) {
+        this.logger.warn('Cloudinary did not confirm restaurant image deletion.');
+      }
+
+      return removed;
     } catch {
       this.logger.warn('Unable to remove an orphaned restaurant image.');
+      return false;
     }
+  }
+
+  private belongsToRestaurant(restaurantId: string, publicId: string): boolean {
+    return publicId.startsWith(`ristio/restaurants/${restaurantId}/`);
   }
 }

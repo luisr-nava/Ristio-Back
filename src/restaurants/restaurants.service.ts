@@ -1,7 +1,9 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Injectable,
+  NotFoundException,
   PayloadTooLargeException,
   UnauthorizedException,
 } from '@nestjs/common';
@@ -11,6 +13,7 @@ import { DataSource, Repository } from 'typeorm';
 import { AuthService } from '../auth/auth.service.js';
 import { User } from '../auth/entities/user.entity.js';
 import { CreateRestaurantDto } from './dto/create-restaurant.dto.js';
+import { UpdateRestaurantDto } from './dto/update-restaurant.dto.js';
 import {
   CloudinaryService,
   UploadedRestaurantImage,
@@ -92,7 +95,10 @@ export class RestaurantsService {
       });
     } catch (error) {
       if (uploadedImage) {
-        await this.cloudinaryService.removeRestaurantImage(uploadedImage.publicId);
+        await this.cloudinaryService.removeRestaurantImage(
+          restaurantId,
+          uploadedImage.publicId,
+        );
       }
       if (this.isUniqueViolation(error)) {
         this.throwRestaurantAlreadyExists();
@@ -106,6 +112,103 @@ export class RestaurantsService {
     return {
       restaurant: this.toResponse(restaurant),
       onboarding,
+    };
+  }
+
+  async updateForOwner(
+    ownerId: string,
+    dto: UpdateRestaurantDto,
+    image?: { buffer: Buffer; size: number },
+  ) {
+    const restaurant = await this.getOwnedCompletedRestaurant(ownerId);
+    this.validateUpdate(dto, image);
+    this.validateImage(image);
+
+    let uploadedImage: UploadedRestaurantImage | null = null;
+    if (image) {
+      try {
+        uploadedImage = await this.cloudinaryService.uploadRestaurantImage(
+          restaurant.id,
+          image.buffer,
+        );
+      } catch {
+        throw new BadRequestException({
+          code: 'RESTAURANT_IMAGE_UPLOAD_FAILED',
+          message: 'No se pudo subir la imagen del restaurante.',
+        });
+      }
+    }
+
+    let updatedRestaurant: Restaurant;
+    let previousImagePublicId: string | null = null;
+    try {
+      const result = await this.dataSource.transaction(async (manager) => {
+        const userRepository = manager.getRepository(User);
+        const restaurantRepository = manager.getRepository(Restaurant);
+        const owner = await userRepository.findOne({
+          where: { id: ownerId },
+          lock: { mode: 'pessimistic_write' },
+        });
+        const ownedRestaurant = await restaurantRepository.findOne({
+          where: { ownerId },
+          lock: { mode: 'pessimistic_write' },
+        });
+
+        if (!ownedRestaurant) {
+          throw new NotFoundException('Restaurante no encontrado.');
+        }
+        if (!owner || !owner.isActive) {
+          throw new UnauthorizedException('Usuario desactivado');
+        }
+        if (!owner.isVerify) {
+          this.throwOnboardingNotCompleted();
+        }
+
+        const changes = this.buildUpdatePayload(dto);
+        if (uploadedImage) {
+          changes.imageUrl = uploadedImage.secureUrl;
+          changes.imagePublicId = uploadedImage.publicId;
+        } else if (dto.removeImage === true) {
+          changes.imageUrl = null;
+          changes.imagePublicId = null;
+        }
+
+        const previousImage =
+          uploadedImage || dto.removeImage === true
+            ? ownedRestaurant.imagePublicId ?? null
+            : null;
+        const savedRestaurant = Object.keys(changes).length
+          ? await restaurantRepository.save(
+              restaurantRepository.merge(ownedRestaurant, changes),
+            )
+          : ownedRestaurant;
+
+        return { restaurant: savedRestaurant, previousImage };
+      });
+      updatedRestaurant = result.restaurant;
+      previousImagePublicId = result.previousImage;
+    } catch (error) {
+      if (uploadedImage) {
+        await this.cloudinaryService.removeRestaurantImage(
+          restaurant.id,
+          uploadedImage.publicId,
+        );
+      }
+      throw error;
+    }
+
+    let imageCleanupPending = false;
+    if (previousImagePublicId) {
+      const imageRemoved = await this.cloudinaryService.removeRestaurantImage(
+        updatedRestaurant.id,
+        previousImagePublicId,
+      );
+      imageCleanupPending = !imageRemoved;
+    }
+
+    return {
+      restaurant: this.toResponse(updatedRestaurant),
+      imageCleanupPending,
     };
   }
 
@@ -129,6 +232,99 @@ export class RestaurantsService {
         this.throwRestaurantAlreadyExists();
       }
     });
+  }
+
+  private async getOwnedCompletedRestaurant(ownerId: string): Promise<Restaurant> {
+    const [owner, restaurant] = await Promise.all([
+      this.dataSource.getRepository(User).findOne({ where: { id: ownerId } }),
+      this.restaurantRepository.findOne({ where: { ownerId } }),
+    ]);
+
+    if (!restaurant) {
+      throw new NotFoundException('Restaurante no encontrado.');
+    }
+    if (!owner || !owner.isActive) {
+      throw new UnauthorizedException('Usuario desactivado');
+    }
+    if (!owner.isVerify) {
+      this.throwOnboardingNotCompleted();
+    }
+
+    return restaurant;
+  }
+
+  private validateUpdate(
+    dto: UpdateRestaurantDto,
+    image?: { buffer: Buffer; size: number },
+  ): void {
+    if (image && dto.removeImage === true) {
+      throw new BadRequestException({
+        code: 'RESTAURANT_IMAGE_ACTION_CONFLICT',
+        message: 'No podés subir y eliminar una imagen en la misma solicitud.',
+      });
+    }
+
+    for (const field of [
+      'restaurantName',
+      'country',
+      'currency',
+      'timezone',
+    ] as const) {
+      this.assertRequiredFieldWasNotCleared(dto, field);
+    }
+
+    if (this.hasField(dto, 'timezone') && dto.timezone) {
+      this.validateTimezone(dto.timezone);
+    }
+  }
+
+  private assertRequiredFieldWasNotCleared(
+    dto: UpdateRestaurantDto,
+    field: 'restaurantName' | 'country' | 'currency' | 'timezone',
+  ): void {
+    if (
+      this.hasField(dto, field) &&
+      (dto[field] === undefined || dto[field] === null)
+    ) {
+      throw new BadRequestException({
+        code: 'INVALID_RESTAURANT_FIELD',
+        message: `${field} no puede estar vacío.`,
+      });
+    }
+  }
+
+  private buildUpdatePayload(
+    dto: UpdateRestaurantDto,
+  ): Partial<Restaurant> {
+    const changes: Partial<Restaurant> = {};
+
+    if (this.hasField(dto, 'restaurantName')) {
+      changes.name = dto.restaurantName;
+    }
+    if (this.hasField(dto, 'country')) {
+      changes.countryCode = dto.country;
+    }
+    if (this.hasField(dto, 'currency')) {
+      changes.currencyCode = dto.currency;
+    }
+    if (this.hasField(dto, 'timezone')) {
+      changes.timezone = dto.timezone;
+    }
+
+    for (const field of ['address', 'phone', 'businessEmail', 'taxId'] as const) {
+      if (this.hasField(dto, field)) {
+        changes[field] = dto[field] ?? null;
+      }
+    }
+
+    return changes;
+  }
+
+  private hasField(
+    dto: UpdateRestaurantDto,
+    field: keyof UpdateRestaurantDto,
+  ): boolean {
+    return Object.prototype.hasOwnProperty.call(dto, field);
   }
 
   private validateImage(image?: { buffer: Buffer; size: number }): void {
@@ -185,6 +381,14 @@ export class RestaurantsService {
     throw new ConflictException({
       code: 'RESTAURANT_ALREADY_EXISTS',
       message: 'El usuario ya tiene un restaurante registrado.',
+    });
+  }
+
+  private throwOnboardingNotCompleted(): never {
+    throw new ForbiddenException({
+      code: 'ONBOARDING_NOT_COMPLETED',
+      message:
+        'Debés completar la verificación de correo antes de editar el restaurante.',
     });
   }
 
