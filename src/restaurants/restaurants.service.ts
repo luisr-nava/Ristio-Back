@@ -19,6 +19,7 @@ import {
   UploadedRestaurantImage,
 } from './cloudinary.service.js';
 import { Restaurant } from './entities/restaurant.entity.js';
+import { MenuService } from '../menu/menu.service.js';
 
 @Injectable()
 export class RestaurantsService {
@@ -28,6 +29,7 @@ export class RestaurantsService {
     private readonly dataSource: DataSource,
     private readonly authService: AuthService,
     private readonly cloudinaryService: CloudinaryService,
+    private readonly menuService: MenuService,
   ) {}
 
   async createForOwner(
@@ -76,7 +78,7 @@ export class RestaurantsService {
           this.throwRestaurantAlreadyExists();
         }
 
-        return restaurantRepository.save(
+        const savedRestaurant = await restaurantRepository.save(
           restaurantRepository.create({
             id: restaurantId,
             ownerId,
@@ -92,6 +94,8 @@ export class RestaurantsService {
             imagePublicId: uploadedImage?.publicId,
           }),
         );
+        await this.menuService.createDefaultCategories(manager, savedRestaurant.id);
+        return savedRestaurant;
       });
     } catch (error) {
       if (uploadedImage) {

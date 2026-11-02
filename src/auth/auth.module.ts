@@ -42,6 +42,7 @@ import { Restaurant } from '../restaurants/entities/restaurant.entity.js';
   ],
   exports: [
     AuthService,
+    TypeOrmModule,
     OnboardingCompletedGuard,
     RestaurantOwnerGuard,
   ],
