@@ -1,0 +1,35 @@
+version: "3.9"
+
+services:
+  db:
+    image: postgres:16
+    container_name: ristio-postgres
+    restart: always
+    ports:
+      - "5433:5432"
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: ristio
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - ristio-network
+
+  mailhog:
+    image: mailhog/mailhog:v1.0.1
+    container_name: ristio-mailhog
+    restart: always
+    ports:
+      - "1025:1025"   # SMTP
+      - "8025:8025"   # Web UI
+    networks:
+      - ristio-network
+
+      
+volumes:
+  postgres_data:
+
+networks:
+  ristio-network:
+    driver: bridge
