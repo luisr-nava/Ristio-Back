@@ -8,13 +8,19 @@ import { envs } from '../config/envs.js';
 import { AuthIdentity } from './entities/auth-identity.entity.js';
 import { EmailVerificationToken } from './entities/email-verification-token.entity.js';
 import { EmailModule } from '../email/email.module.js';
+import { PasswordResetToken } from './entities/password-reset-token.entity.js';
 import { User } from './entities/user.entity.js';
 import { JwtAuthGuard } from './guards/jwt-auth.guard.js';
 import { JwtStrategy } from './strategies/jwt.strategies.js';
 
 @Module({
   imports: [
-    TypeOrmModule.forFeature([User, AuthIdentity, EmailVerificationToken]),
+    TypeOrmModule.forFeature([
+      User,
+      AuthIdentity,
+      EmailVerificationToken,
+      PasswordResetToken,
+    ]),
     EmailModule,
     PassportModule.register({ defaultStrategy: 'jwt' }),
     JwtModule.register({

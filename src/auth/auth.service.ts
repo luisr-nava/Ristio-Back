@@ -17,9 +17,16 @@ import { OAuth2Client } from 'google-auth-library';
 import { envs } from '../config/envs.js';
 import { AuthIdentity } from './entities/auth-identity.entity.js';
 import { EmailVerificationToken } from './entities/email-verification-token.entity.js';
+import { PasswordResetToken } from './entities/password-reset-token.entity.js';
 import { User } from './entities/user.entity.js';
 import { EmailService } from '../email/email.service.js';
-import { createHmac, randomInt, timingSafeEqual } from 'node:crypto';
+import {
+  createHash,
+  createHmac,
+  randomBytes,
+  randomInt,
+  timingSafeEqual,
+} from 'node:crypto';
 import { DataSource, DeepPartial, MoreThan, Repository } from 'typeorm';
 import * as bcrypt from 'bcrypt';
 
@@ -35,6 +42,9 @@ const MAX_VERIFICATION_ATTEMPTS_PER_CODE = 5;
 const MAX_VERIFICATION_ATTEMPTS_PER_HOUR = 10;
 const MAX_CODE_GENERATION_ATTEMPTS = 10;
 const EMAIL_VERIFICATION_REQUIRED = 'EMAIL_VERIFICATION_REQUIRED';
+const PASSWORD_RESET_TOKEN_TTL_MS = 15 * 60 * 1000;
+const PASSWORD_RESET_COOLDOWN_MS = 60 * 1000;
+const MAX_PASSWORD_RESET_REQUESTS_PER_HOUR = 5;
 
 @Injectable()
 export class AuthService {
@@ -45,6 +55,8 @@ export class AuthService {
     private readonly authIdentityRepository: Repository<AuthIdentity>,
     @InjectRepository(EmailVerificationToken)
     private readonly verificationTokenRepository: Repository<EmailVerificationToken>,
+    @InjectRepository(PasswordResetToken)
+    private readonly passwordResetTokenRepository: Repository<PasswordResetToken>,
     private readonly dataSource: DataSource,
     private readonly jwtService: JwtService,
     private readonly emailService: EmailService,
@@ -154,6 +166,106 @@ export class AuthService {
     }
 
     return this.buildAuthenticationResponse(user);
+  }
+
+  async forgotPassword(email: string) {
+    const user = await this.findUserByEmail(this.normalizeEmail(email));
+
+    if (user && user.isActive && !user.password) {
+      const googleIdentity = await this.authIdentityRepository.findOne({
+        where: { userId: user.id, provider: GOOGLE_PROVIDER },
+      });
+      if (googleIdentity) {
+        throw new ConflictException({
+          code: 'AUTH_METHOD_CONFLICT',
+          message:
+            'Este correo está registrado con Google. Iniciá sesión utilizando Google.',
+        });
+      }
+    }
+
+    if (user && user.isActive && user.password) {
+      try {
+        const tokenSent = await this.sendPasswordResetEmail(user);
+        if (!tokenSent) {
+          this.logger.debug(
+            'Password reset request omitted because the account state or request limits do not allow a new link.',
+          );
+        }
+      } catch {
+        this.logger.warn('Password reset request failed before activation.');
+      }
+    }
+
+    return {
+      message:
+        'Si existe una cuenta asociada a este correo, recibirás un enlace para restablecer tu contraseña.',
+    };
+  }
+
+  async resetPassword(token: string, newPassword: string) {
+    const tokenHash = this.hashPasswordResetToken(token);
+    const passwordHash = await bcrypt.hash(newPassword, 10);
+    const updatedUser = await this.dataSource.transaction(async (manager) => {
+      const tokenRepository = manager.getRepository(PasswordResetToken);
+      const userRepository = manager.getRepository(User);
+      const resetToken = await tokenRepository.findOne({
+        where: { tokenHash },
+        lock: { mode: 'pessimistic_write' },
+      });
+
+      if (
+        !resetToken ||
+        !resetToken.activatedAt ||
+        resetToken.usedAt ||
+        resetToken.invalidatedAt ||
+        resetToken.expiresAt <= new Date()
+      ) {
+        return null;
+      }
+
+      const user = await userRepository.findOne({
+        where: { id: resetToken.userId },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!user || !user.isActive || !user.password) {
+        return null;
+      }
+
+      const now = new Date();
+      await userRepository.update(user.id, { password: passwordHash });
+      await tokenRepository.update(resetToken.id, { usedAt: now });
+      await tokenRepository
+        .createQueryBuilder()
+        .update(PasswordResetToken)
+        .set({ invalidatedAt: now })
+        .where('"userId" = :userId', { userId: user.id })
+        .andWhere('"id" != :tokenId', { tokenId: resetToken.id })
+        .andWhere('"usedAt" IS NULL')
+        .andWhere('"invalidatedAt" IS NULL')
+        .execute();
+
+      return user;
+    });
+
+    if (!updatedUser) {
+      throw new BadRequestException(
+        'El enlace de recuperación es inválido o vencido.',
+      );
+    }
+
+    try {
+      await this.emailService.sendPasswordChangedEmail({
+        toEmail: updatedUser.email,
+        toName: updatedUser.fullName,
+      });
+    } catch {
+      this.logger.warn('Password reset confirmation email could not be sent.');
+    }
+
+    return {
+      message: 'Contraseña actualizada correctamente. Ya podés iniciar sesión.',
+    };
   }
 
   findAll() {
@@ -336,6 +448,139 @@ export class AuthService {
         'No se pudo enviar el código de verificación. Podés solicitar un reenvío más tarde.',
       );
     }
+  }
+
+  private async sendPasswordResetEmail(user: User): Promise<boolean> {
+    const resetToken = await this.issuePasswordResetToken(user.id);
+    if (!resetToken) {
+      return false;
+    }
+
+    try {
+      await this.emailService.sendPasswordResetEmail({
+        toEmail: user.email,
+        toName: user.fullName,
+        token: resetToken.token,
+      });
+      return this.activatePasswordResetToken(resetToken.id, user.id);
+    } catch (error) {
+      await this.invalidatePasswordResetToken(resetToken.id);
+      throw error;
+    }
+  }
+
+  private async issuePasswordResetToken(
+    userId: string,
+  ): Promise<{ id: string; token: string } | null> {
+    return this.dataSource.transaction(async (manager) => {
+      const userRepository = manager.getRepository(User);
+      const tokenRepository = manager.getRepository(PasswordResetToken);
+      const user = await userRepository.findOne({
+        where: { id: userId },
+        lock: { mode: 'pessimistic_write' },
+      });
+
+      if (!user || !user.isActive || !user.password) {
+        return null;
+      }
+
+      const now = new Date();
+      await tokenRepository
+        .createQueryBuilder()
+        .update(PasswordResetToken)
+        .set({ invalidatedAt: now })
+        .where('"expiresAt" <= :now', { now })
+        .andWhere('"usedAt" IS NULL')
+        .andWhere('"invalidatedAt" IS NULL')
+        .execute();
+
+      const latestToken = await tokenRepository.findOne({
+        where: { userId },
+        order: { createdAt: 'DESC' },
+      });
+      const requestsInWindow = await tokenRepository.count({
+        where: {
+          userId,
+          createdAt: MoreThan(new Date(now.getTime() - 60 * 60 * 1000)),
+        },
+      });
+
+      if (
+        (latestToken &&
+          !latestToken.invalidatedAt &&
+          !latestToken.usedAt &&
+          now.getTime() - latestToken.createdAt.getTime() <
+            PASSWORD_RESET_COOLDOWN_MS) ||
+        requestsInWindow >= MAX_PASSWORD_RESET_REQUESTS_PER_HOUR
+      ) {
+        return null;
+      }
+
+      const token = randomBytes(32).toString('hex');
+      const resetToken = tokenRepository.create({
+        userId,
+        tokenHash: this.hashPasswordResetToken(token),
+        expiresAt: new Date(now.getTime() + PASSWORD_RESET_TOKEN_TTL_MS),
+      });
+      const savedToken = await tokenRepository.save(resetToken);
+
+      return { id: savedToken.id, token };
+    });
+  }
+
+  private async activatePasswordResetToken(
+    tokenId: string,
+    userId: string,
+  ): Promise<boolean> {
+    return this.dataSource.transaction(async (manager) => {
+      const userRepository = manager.getRepository(User);
+      const tokenRepository = manager.getRepository(PasswordResetToken);
+      const user = await userRepository.findOne({
+        where: { id: userId },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!user || !user.isActive || !user.password) {
+        await tokenRepository.update(tokenId, { invalidatedAt: new Date() });
+        return false;
+      }
+
+      const resetToken = await tokenRepository.findOne({
+        where: { id: tokenId, userId },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!resetToken || resetToken.invalidatedAt) {
+        return false;
+      }
+
+      const now = new Date();
+      if (resetToken.expiresAt <= now) {
+        await tokenRepository.update(tokenId, { invalidatedAt: now });
+        return false;
+      }
+
+      await tokenRepository
+        .createQueryBuilder()
+        .update(PasswordResetToken)
+        .set({ invalidatedAt: now })
+        .where('"userId" = :userId', { userId })
+        .andWhere('"id" != :tokenId', { tokenId })
+        .andWhere('"usedAt" IS NULL')
+        .andWhere('"invalidatedAt" IS NULL')
+        .execute();
+      await tokenRepository.update(tokenId, { activatedAt: now });
+
+      return true;
+    });
+  }
+
+  private async invalidatePasswordResetToken(tokenId: string): Promise<void> {
+    await this.passwordResetTokenRepository.update(tokenId, {
+      invalidatedAt: new Date(),
+    });
+  }
+
+  private hashPasswordResetToken(token: string): string {
+    return createHash('sha256').update(token).digest('hex');
   }
 
   private async sendVerificationCodeEmail(
