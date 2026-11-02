@@ -119,8 +119,10 @@ export class RestaurantsService {
     ownerId: string,
     dto: UpdateRestaurantDto,
     image?: { buffer: Buffer; size: number },
+    existingRestaurant?: Restaurant,
   ) {
-    const restaurant = await this.getOwnedCompletedRestaurant(ownerId);
+    const restaurant =
+      existingRestaurant ?? (await this.getOwnedCompletedRestaurant(ownerId));
     this.validateUpdate(dto, image);
     this.validateImage(image);
 

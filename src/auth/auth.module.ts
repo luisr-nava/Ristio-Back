@@ -11,6 +11,8 @@ import { EmailModule } from '../email/email.module.js';
 import { PasswordResetToken } from './entities/password-reset-token.entity.js';
 import { User } from './entities/user.entity.js';
 import { JwtAuthGuard } from './guards/jwt-auth.guard.js';
+import { OnboardingCompletedGuard } from './guards/onboarding-completed.guard.js';
+import { RestaurantOwnerGuard } from './guards/restaurant-owner.guard.js';
 import { JwtStrategy } from './strategies/jwt.strategies.js';
 import { Restaurant } from '../restaurants/entities/restaurant.entity.js';
 
@@ -31,7 +33,17 @@ import { Restaurant } from '../restaurants/entities/restaurant.entity.js';
     }),
   ],
   controllers: [AuthController],
-  providers: [AuthService, JwtStrategy, JwtAuthGuard],
-  exports: [AuthService],
+  providers: [
+    AuthService,
+    JwtStrategy,
+    JwtAuthGuard,
+    OnboardingCompletedGuard,
+    RestaurantOwnerGuard,
+  ],
+  exports: [
+    AuthService,
+    OnboardingCompletedGuard,
+    RestaurantOwnerGuard,
+  ],
 })
 export class AuthModule {}
