@@ -9,8 +9,13 @@ interface EnvVars {
   DB_PASSWORD: string;
   DB_NAME: string;
   JWT_SECRET: string;
+  GOOGLE_CLIENT_ID: string;
+  EMAIL_VERIFICATION_CODE_SECRET: string;
+  BREVO_API_KEY: string;
+  BREVO_SENDER_EMAIL: string;
+  BREVO_SENDER_NAME: string;
 
-  FRONTEND_URL?: string;
+  FRONTEND_URL: string;
   NODE_ENV?: string;
 
   CLOUDINARY_CLOUD_NAME: string;
@@ -31,8 +36,13 @@ const envVarsSchema = Joi
       'string.min':
         'JWT_SECRET debe tener al menos 32 caracteres para ser seguro',
     }),
+    GOOGLE_CLIENT_ID: Joi.string().trim().required(),
+    EMAIL_VERIFICATION_CODE_SECRET: Joi.string().min(32).required(),
+    BREVO_API_KEY: Joi.string().trim().required(),
+    BREVO_SENDER_EMAIL: Joi.string().email().required(),
+    BREVO_SENDER_NAME: Joi.string().trim().min(1).max(100).required(),
 
-    FRONTEND_URL: Joi.string().uri().optional(),
+    FRONTEND_URL: Joi.string().uri().required(),
     NODE_ENV: Joi
       .string()
       .valid('development', 'production', 'test')
@@ -60,6 +70,11 @@ export const envs = {
   dbPassword: envVars.DB_PASSWORD,
   dbName: envVars.DB_NAME,
   jwtSecret: envVars.JWT_SECRET,
+  googleClientId: envVars.GOOGLE_CLIENT_ID,
+  emailVerificationCodeSecret: envVars.EMAIL_VERIFICATION_CODE_SECRET,
+  brevoApiKey: envVars.BREVO_API_KEY,
+  brevoSenderEmail: envVars.BREVO_SENDER_EMAIL,
+  brevoSenderName: envVars.BREVO_SENDER_NAME,
 
   nodeEnv: envVars.NODE_ENV ?? 'development',
   frontendUrl: envVars.FRONTEND_URL,

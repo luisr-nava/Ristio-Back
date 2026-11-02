@@ -5,16 +5,21 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { AuthService } from './auth.service.js';
 import { AuthController } from './auth.controller.js';
 import { envs } from '../config/envs.js';
+import { AuthIdentity } from './entities/auth-identity.entity.js';
+import { EmailVerificationToken } from './entities/email-verification-token.entity.js';
+import { EmailModule } from '../email/email.module.js';
 import { User } from './entities/user.entity.js';
 import { JwtAuthGuard } from './guards/jwt-auth.guard.js';
 import { JwtStrategy } from './strategies/jwt.strategies.js';
 
 @Module({
   imports: [
-    TypeOrmModule.forFeature([User]),
+    TypeOrmModule.forFeature([User, AuthIdentity, EmailVerificationToken]),
+    EmailModule,
     PassportModule.register({ defaultStrategy: 'jwt' }),
     JwtModule.register({
       secret: envs.jwtSecret,
+      signOptions: { expiresIn: '1h' },
     }),
   ],
   controllers: [AuthController],

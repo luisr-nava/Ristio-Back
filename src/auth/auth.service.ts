@@ -1,40 +1,159 @@
-import { ConflictException, Injectable } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  Injectable,
+  InternalServerErrorException,
+  Logger,
+  ServiceUnavailableException,
+  UnauthorizedException,
+} from '@nestjs/common';
+import { JwtService } from '@nestjs/jwt';
 import { CreateAuthDto } from './dto/create-auth.dto.js';
 import { UpdateAuthDto } from './dto/update-auth.dto.js';
 import { CreateUserDto } from './dto/create-user.dto.js';
 import { InjectRepository } from '@nestjs/typeorm';
+import { OAuth2Client } from 'google-auth-library';
+import { envs } from '../config/envs.js';
+import { AuthIdentity } from './entities/auth-identity.entity.js';
+import { EmailVerificationToken } from './entities/email-verification-token.entity.js';
 import { User } from './entities/user.entity.js';
-import { DeepPartial, Repository } from 'typeorm';
+import { EmailService } from '../email/email.service.js';
+import { createHmac, randomInt, timingSafeEqual } from 'node:crypto';
+import { DataSource, DeepPartial, MoreThan, Repository } from 'typeorm';
 import * as bcrypt from 'bcrypt';
+
+const GOOGLE_PROVIDER = 'google';
+const GOOGLE_ISSUERS = new Set([
+  'accounts.google.com',
+  'https://accounts.google.com',
+]);
+const VERIFICATION_CODE_TTL_MS = 10 * 60 * 1000;
+const RESEND_COOLDOWN_MS = 60 * 1000;
+const MAX_RESENDS_PER_HOUR = 5;
+const MAX_VERIFICATION_ATTEMPTS_PER_CODE = 5;
+const MAX_VERIFICATION_ATTEMPTS_PER_HOUR = 10;
+const MAX_CODE_GENERATION_ATTEMPTS = 10;
+const EMAIL_VERIFICATION_REQUIRED = 'EMAIL_VERIFICATION_REQUIRED';
 
 @Injectable()
 export class AuthService {
   constructor(
     @InjectRepository(User)
     private readonly authRepository: Repository<User>,
+    @InjectRepository(AuthIdentity)
+    private readonly authIdentityRepository: Repository<AuthIdentity>,
+    @InjectRepository(EmailVerificationToken)
+    private readonly verificationTokenRepository: Repository<EmailVerificationToken>,
+    private readonly dataSource: DataSource,
+    private readonly jwtService: JwtService,
+    private readonly emailService: EmailService,
   ) {}
+
+  private readonly googleClient = new OAuth2Client(envs.googleClientId);
+  private readonly logger = new Logger(AuthService.name);
+
   async create(createUserDto: CreateUserDto) {
     const { password, ...user } = createUserDto;
+    const email = this.normalizeEmail(user.email);
+    const existingUser = await this.findUserByEmail(email);
+    if (existingUser) {
+      await this.throwRegistrationConflict(existingUser);
+    }
+
     const createUserPayload: DeepPartial<User> = {
       ...user,
+      email,
       password: bcrypt.hashSync(password, 10),
+      isVerify: false,
     };
-    await this.validateEmailUnique(user.email);
 
     const newUser = this.authRepository.create(createUserPayload);
+    let savedUser: User;
+    try {
+      savedUser = await this.authRepository.save(newUser);
+    } catch (error) {
+      if (this.isUniqueViolation(error)) {
+        const conflictingUser = await this.findUserByEmail(email);
+        if (conflictingUser) {
+          await this.throwRegistrationConflict(conflictingUser);
+        }
+        throw new ConflictException(`El email ${email} ya está registrado.`);
+      }
+      throw error;
+    }
 
-    const savedUser = await this.authRepository.save(newUser);
-    // await this.sendVerificationCode(
-    //   savedUser.id,
-    //   savedUser.email,
-    //   savedUser.fullName,
-    // );
+    await this.sendInitialVerificationEmail(savedUser);
 
     return {
       message:
-        'Usuario creado correctamente. Se ha enviado un código de verificación a tu email',
+        'Usuario creado correctamente. Se ha enviado un código de verificación a tu email.',
       userId: savedUser.id,
     };
+  }
+
+  async authenticateWithGoogle(idToken: string) {
+    const googleUser = await this.verifyGoogleIdToken(idToken);
+
+    const existingIdentity = await this.findGoogleIdentity(googleUser.sub);
+    const googleAccount = existingIdentity
+      ? { user: this.getIdentityUser(existingIdentity), created: false }
+      : await this.createGoogleUser(googleUser);
+    const { user } = googleAccount;
+
+    if (googleAccount.created) {
+      await this.sendInitialVerificationEmail(user);
+    }
+
+    if (!user.isActive) {
+      throw new UnauthorizedException('Usuario desactivado');
+    }
+
+    if (!user.isVerify) {
+      this.throwEmailVerificationRequired();
+    }
+
+    return this.buildAuthenticationResponse(user);
+  }
+
+  async login(email: string, password: string) {
+    const user = await this.findUserByEmail(this.normalizeEmail(email));
+    if (!user) {
+      this.throwInvalidCredentials();
+    }
+
+    const storedPassword = user.password;
+    if (!storedPassword) {
+      const googleIdentity = await this.authIdentityRepository.findOne({
+        where: { userId: user.id, provider: GOOGLE_PROVIDER },
+      });
+      if (googleIdentity) {
+        throw new ConflictException({
+          code: 'AUTH_METHOD_CONFLICT',
+          message: 'Esta cuenta utiliza Google. Iniciá sesión con Google.',
+        });
+      }
+
+      this.throwInvalidCredentials();
+    }
+
+    const passwordMatches = await bcrypt.compare(password, storedPassword);
+    if (!passwordMatches) {
+      this.throwInvalidCredentials();
+    }
+
+    if (!user.isActive) {
+      throw new ForbiddenException({
+        code: 'USER_INACTIVE',
+        message: 'Esta cuenta se encuentra desactivada.',
+      });
+    }
+
+    if (!user.isVerify) {
+      this.throwEmailVerificationRequired();
+    }
+
+    return this.buildAuthenticationResponse(user);
   }
 
   findAll() {
@@ -53,12 +172,566 @@ export class AuthService {
     return `This action removes a #${id} auth`;
   }
 
-  private async validateEmailUnique(email: string): Promise<void> {
-    const userExist = await this.authRepository.findOne({
-      where: { email },
+  async verifyEmail(email: string, code: string) {
+    const normalizedEmail = this.normalizeEmail(email);
+    const result = await this.dataSource.transaction(async (manager) => {
+      const userRepository = manager.getRepository(User);
+      const tokenRepository = manager.getRepository(EmailVerificationToken);
+      const user = await userRepository
+        .createQueryBuilder('user')
+        .setLock('pessimistic_write')
+        .where('LOWER("user"."email") = :email', {
+          email: normalizedEmail,
+        })
+        .getOne();
+
+      if (!user || !user.isActive || user.isVerify) {
+        return false;
+      }
+
+      const now = new Date();
+      const verificationCode = await tokenRepository
+        .createQueryBuilder('verificationCode')
+        .setLock('pessimistic_write')
+        .where('"verificationCode"."userId" = :userId', { userId: user.id })
+        .andWhere('"verificationCode"."activatedAt" IS NOT NULL')
+        .andWhere('"verificationCode"."usedAt" IS NULL')
+        .andWhere('"verificationCode"."invalidatedAt" IS NULL')
+        .orderBy('"verificationCode"."createdAt"', 'DESC')
+        .getOne();
+
+      if (!verificationCode) {
+        return false;
+      }
+
+      if (verificationCode.expiresAt <= now) {
+        await tokenRepository.update(verificationCode.id, { invalidatedAt: now });
+        return false;
+      }
+
+      const codeHash = this.hashVerificationCode(user.id, code);
+      if (!this.matchesVerificationCode(verificationCode.codeHash, codeHash)) {
+        const attemptsInWindow = await this.countRecentVerificationAttempts(
+          tokenRepository,
+          user.id,
+          now,
+        );
+        const attemptCount = verificationCode.attemptCount + 1;
+        const reachedAttemptLimit =
+          attemptCount >= MAX_VERIFICATION_ATTEMPTS_PER_CODE ||
+          attemptsInWindow + 1 >= MAX_VERIFICATION_ATTEMPTS_PER_HOUR;
+
+        await tokenRepository.update(verificationCode.id, {
+          attemptCount,
+          invalidatedAt: reachedAttemptLimit ? now : undefined,
+        });
+        return false;
+      }
+
+      await userRepository.update(user.id, { isVerify: true });
+      await tokenRepository.update(verificationCode.id, { usedAt: now });
+      await tokenRepository
+        .createQueryBuilder()
+        .update(EmailVerificationToken)
+        .set({ invalidatedAt: now })
+        .where('"userId" = :userId', { userId: user.id })
+        .andWhere('"id" != :codeId', { codeId: verificationCode.id })
+        .andWhere('"usedAt" IS NULL')
+        .andWhere('"invalidatedAt" IS NULL')
+        .execute();
+
+      return true;
     });
-    if (userExist) {
-      throw new ConflictException(`El email ${email} ya está registrado.`);
+
+    if (!result) {
+      throw new BadRequestException('Código de verificación inválido o vencido.');
     }
+
+    return { message: 'Correo electrónico verificado correctamente.' };
+  }
+
+  async resendVerification(email: string) {
+    const user = await this.findUserByEmail(this.normalizeEmail(email));
+
+    if (user && user.isActive && !user.isVerify) {
+      try {
+        const codeSent = await this.sendVerificationCodeEmail(user, true);
+        if (!codeSent) {
+          this.logger.debug(
+            'OTP resend omitted because the account state or resend limits do not allow a new code.',
+          );
+        }
+      } catch {
+        this.logger.warn('OTP resend failed before activation.');
+      }
+    }
+
+    return {
+      message:
+        'Si la cuenta requiere verificación, recibirás un nuevo código en tu correo.',
+    };
+  }
+
+  private async findUserByEmail(email: string): Promise<User | null> {
+    return this.authRepository
+      .createQueryBuilder('user')
+      .where('LOWER("user"."email") = :email', { email })
+      .getOne();
+  }
+
+  private async buildAuthenticationResponse(user: User) {
+    const accessToken = await this.jwtService.signAsync({ sub: user.id });
+
+    return {
+      accessToken,
+      tokenType: 'Bearer',
+      user: {
+        id: user.id,
+        name: user.fullName,
+        email: user.email,
+        image: user.profileImage ?? null,
+        emailVerified: user.isVerify,
+      },
+    };
+  }
+
+  private throwInvalidCredentials(): never {
+    throw new UnauthorizedException({
+      code: 'INVALID_CREDENTIALS',
+      message: 'Correo electrónico o contraseña incorrectos.',
+    });
+  }
+
+  private async throwRegistrationConflict(user: User): Promise<never> {
+    if (!user.password) {
+      const googleIdentity = await this.authIdentityRepository.findOne({
+        where: { userId: user.id, provider: GOOGLE_PROVIDER },
+      });
+
+      if (googleIdentity) {
+        throw new ConflictException({
+          code: 'AUTH_METHOD_CONFLICT',
+          message:
+            'Este correo ya está registrado con Google. Iniciá sesión utilizando Google.',
+        });
+      }
+    }
+
+    if (!user.isVerify) {
+      throw new ConflictException({
+        code: EMAIL_VERIFICATION_REQUIRED,
+        message:
+          'Este correo ya está registrado y pendiente de verificación. Revisá tu correo o solicitá un reenvío.',
+      });
+    }
+
+    throw new ConflictException(`El email ${user.email} ya está registrado.`);
+  }
+
+  private async sendInitialVerificationEmail(user: User): Promise<void> {
+    try {
+      await this.sendVerificationCodeEmail(user, false);
+    } catch {
+      throw new ServiceUnavailableException(
+        'No se pudo enviar el código de verificación. Podés solicitar un reenvío más tarde.',
+      );
+    }
+  }
+
+  private async sendVerificationCodeEmail(
+    user: User,
+    isResend: boolean,
+  ): Promise<boolean> {
+    const verificationCode = await this.issueVerificationCode(
+      user.id,
+      isResend,
+    );
+    if (!verificationCode) {
+      return false;
+    }
+
+    try {
+      await this.emailService.sendVerificationCodeEmail({
+        toEmail: user.email,
+        toName: user.fullName,
+        code: verificationCode.code,
+      });
+      return this.activateVerificationCode(verificationCode.id, user.id);
+    } catch (error) {
+      await this.invalidateVerificationCode(verificationCode.id);
+      throw error;
+    }
+  }
+
+  private async issueVerificationCode(
+    userId: string,
+    isResend: boolean,
+  ): Promise<{ id: string; code: string } | null> {
+    for (let attempt = 0; attempt < MAX_CODE_GENERATION_ATTEMPTS; attempt++) {
+      try {
+        const verificationCode = await this.tryIssueVerificationCode(
+          userId,
+          isResend,
+        );
+        if (!verificationCode) {
+          return null;
+        }
+
+        return verificationCode;
+      } catch (error) {
+        if (!this.isUniqueViolation(error)) {
+          throw error;
+        }
+      }
+    }
+
+    throw new ServiceUnavailableException(
+      'No se pudo generar un código de verificación. Intentá nuevamente.',
+    );
+  }
+
+  private async tryIssueVerificationCode(
+    userId: string,
+    isResend: boolean,
+  ): Promise<{ id: string; code: string } | null> {
+    return this.dataSource.transaction(async (manager) => {
+      const userRepository = manager.getRepository(User);
+      const tokenRepository = manager.getRepository(EmailVerificationToken);
+      const user = await userRepository.findOne({
+        where: { id: userId },
+        lock: { mode: 'pessimistic_write' },
+      });
+
+      if (!user || user.isVerify) {
+        return null;
+      }
+
+      const now = new Date();
+      await this.releaseExpiredCodeReservations(tokenRepository, now);
+
+      const latestToken = await tokenRepository.findOne({
+        where: { userId },
+        order: { createdAt: 'DESC' },
+      });
+      if (isResend) {
+        const hourlyTokenCount = await tokenRepository.count({
+          where: {
+            userId,
+            isResend: true,
+            createdAt: MoreThan(new Date(now.getTime() - 60 * 60 * 1000)),
+          },
+        });
+
+        if (
+          (latestToken &&
+            !latestToken.invalidatedAt &&
+            !latestToken.usedAt &&
+            now.getTime() - latestToken.createdAt.getTime() <
+              RESEND_COOLDOWN_MS) ||
+          hourlyTokenCount >= MAX_RESENDS_PER_HOUR
+        ) {
+          return null;
+        }
+      }
+
+      let code = '';
+      let codeHash = '';
+      let codeFingerprint = '';
+      let foundDifferentCode = false;
+      for (
+        let attempt = 0;
+        attempt < MAX_CODE_GENERATION_ATTEMPTS;
+        attempt++
+      ) {
+        code = randomInt(0, 1_000_000).toString().padStart(6, '0');
+        codeHash = this.hashVerificationCode(userId, code);
+        codeFingerprint = this.hashVerificationCodeFingerprint(code);
+
+        if (
+          codeHash !== latestToken?.codeHash &&
+          codeFingerprint !== latestToken?.codeFingerprint
+        ) {
+          foundDifferentCode = true;
+          break;
+        }
+      }
+
+      if (!foundDifferentCode || !code || !codeHash || !codeFingerprint) {
+        throw new ServiceUnavailableException(
+          'No se pudo generar un código de verificación. Intentá nuevamente.',
+        );
+      }
+
+      const verificationToken = tokenRepository.create({
+        userId,
+        codeHash,
+        codeFingerprint,
+        expiresAt: new Date(now.getTime() + VERIFICATION_CODE_TTL_MS),
+        isResend,
+      });
+      const savedToken = await tokenRepository.save(verificationToken);
+
+      return { id: savedToken.id, code };
+    });
+  }
+
+  private async releaseExpiredCodeReservations(
+    tokenRepository: Repository<EmailVerificationToken>,
+    now: Date,
+  ): Promise<void> {
+    await tokenRepository
+      .createQueryBuilder()
+      .update(EmailVerificationToken)
+      .set({ invalidatedAt: now })
+      .where('"expiresAt" <= :now', { now })
+      .andWhere('"usedAt" IS NULL')
+      .andWhere('"invalidatedAt" IS NULL')
+      .execute();
+
+    await tokenRepository
+      .createQueryBuilder()
+      .update(EmailVerificationToken)
+      .set({ invalidatedAt: now })
+      .where('"codeFingerprint" IS NULL')
+      .andWhere('"usedAt" IS NULL')
+      .andWhere('"invalidatedAt" IS NULL')
+      .execute();
+  }
+
+  private async activateVerificationCode(
+    codeId: string,
+    userId: string,
+  ): Promise<boolean> {
+    return this.dataSource.transaction(async (manager) => {
+      const userRepository = manager.getRepository(User);
+      const tokenRepository = manager.getRepository(EmailVerificationToken);
+      const user = await userRepository.findOne({
+        where: { id: userId },
+        lock: { mode: 'pessimistic_write' },
+      });
+
+      if (!user || user.isVerify) {
+        await tokenRepository.update(codeId, { invalidatedAt: new Date() });
+        return false;
+      }
+
+      const verificationCode = await tokenRepository.findOne({
+        where: { id: codeId, userId },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!verificationCode || verificationCode.invalidatedAt) {
+        return false;
+      }
+
+      const now = new Date();
+      if (verificationCode.expiresAt <= now) {
+        await tokenRepository.update(codeId, { invalidatedAt: now });
+        return false;
+      }
+
+      await tokenRepository
+        .createQueryBuilder()
+        .update(EmailVerificationToken)
+        .set({ invalidatedAt: now })
+        .where('"userId" = :userId', { userId })
+        .andWhere('"id" != :codeId', { codeId })
+        .andWhere('"usedAt" IS NULL')
+        .andWhere('"invalidatedAt" IS NULL')
+        .execute();
+      await tokenRepository.update(codeId, { activatedAt: now });
+
+      return true;
+    });
+  }
+
+  private async invalidateVerificationCode(codeId: string): Promise<void> {
+    await this.verificationTokenRepository.update(codeId, {
+      invalidatedAt: new Date(),
+    });
+  }
+
+  private async countRecentVerificationAttempts(
+    tokenRepository: Repository<EmailVerificationToken>,
+    userId: string,
+    now: Date,
+  ): Promise<number> {
+    const result = await tokenRepository
+      .createQueryBuilder('verificationCode')
+      .select('COALESCE(SUM("verificationCode"."attemptCount"), 0)', 'total')
+      .where('"verificationCode"."userId" = :userId', { userId })
+      .andWhere('"verificationCode"."createdAt" > :windowStart', {
+        windowStart: new Date(now.getTime() - 60 * 60 * 1000),
+      })
+      .getRawOne<{ total: string }>();
+
+    return Number(result?.total ?? 0);
+  }
+
+  private hashVerificationCode(userId: string, code: string): string {
+    return createHmac('sha256', envs.emailVerificationCodeSecret)
+      .update(`${userId}:${code}`)
+      .digest('hex');
+  }
+
+  private hashVerificationCodeFingerprint(code: string): string {
+    return createHmac('sha256', envs.emailVerificationCodeSecret)
+      .update(`otp-reservation:${code}`)
+      .digest('hex');
+  }
+
+  private matchesVerificationCode(
+    storedCodeHash: string,
+    submittedCodeHash: string,
+  ): boolean {
+    const storedBuffer = Buffer.from(storedCodeHash, 'hex');
+    const submittedBuffer = Buffer.from(submittedCodeHash, 'hex');
+
+    return (
+      storedBuffer.length === submittedBuffer.length &&
+      timingSafeEqual(storedBuffer, submittedBuffer)
+    );
+  }
+
+  private throwEmailVerificationRequired(): never {
+    throw new ForbiddenException({
+      code: EMAIL_VERIFICATION_REQUIRED,
+      message: 'Debés verificar tu correo electrónico para continuar.',
+    });
+  }
+
+  private async verifyGoogleIdToken(idToken: string) {
+    try {
+      const ticket = await this.googleClient.verifyIdToken({
+        idToken,
+        audience: envs.googleClientId,
+      });
+      const payload = ticket.getPayload();
+
+      if (
+        !payload?.sub ||
+        !payload.email ||
+        payload.email_verified !== true ||
+        !payload.iss ||
+        !GOOGLE_ISSUERS.has(payload.iss)
+      ) {
+        throw new UnauthorizedException('ID token de Google inválido');
+      }
+
+      return {
+        sub: payload.sub,
+        email: this.normalizeEmail(payload.email),
+        fullName: payload.name?.trim() || payload.email,
+        profileImage: payload.picture,
+      };
+    } catch (error) {
+      if (error instanceof UnauthorizedException) {
+        throw error;
+      }
+
+      throw new UnauthorizedException('ID token de Google inválido');
+    }
+  }
+
+  private async findGoogleIdentity(providerUserId: string) {
+    return this.authIdentityRepository.findOne({
+      where: { provider: GOOGLE_PROVIDER, providerUserId },
+      relations: { user: true },
+    });
+  }
+
+  private getIdentityUser(identity: AuthIdentity): User {
+    if (!identity.user) {
+      throw new InternalServerErrorException(
+        'La identidad de autenticación no tiene un usuario asociado',
+      );
+    }
+
+    return identity.user;
+  }
+
+  private async createGoogleUser(googleUser: {
+    sub: string;
+    email: string;
+    fullName: string;
+    profileImage?: string;
+  }): Promise<{ user: User; created: boolean }> {
+    try {
+      return await this.dataSource.transaction(async (manager) => {
+        const identityRepository = manager.getRepository(AuthIdentity);
+        const userRepository = manager.getRepository(User);
+
+        const existingIdentity = await identityRepository.findOne({
+          where: {
+            provider: GOOGLE_PROVIDER,
+            providerUserId: googleUser.sub,
+          },
+          relations: { user: true },
+        });
+        if (existingIdentity) {
+          return {
+            user: this.getIdentityUser(existingIdentity),
+            created: false,
+          };
+        }
+
+        const existingUser = await userRepository
+          .createQueryBuilder('user')
+          .where('LOWER("user"."email") = :email', {
+            email: googleUser.email,
+          })
+          .getOne();
+        if (existingUser) {
+          throw new ConflictException(
+            'El email ya está registrado con otro método de autenticación',
+          );
+        }
+
+        const user = userRepository.create({
+          fullName: googleUser.fullName,
+          email: googleUser.email,
+          profileImage: googleUser.profileImage,
+          isVerify: false,
+        });
+        const savedUser = await userRepository.save(user);
+
+        const identity = identityRepository.create({
+          userId: savedUser.id,
+          provider: GOOGLE_PROVIDER,
+          providerUserId: googleUser.sub,
+        });
+        await identityRepository.save(identity);
+
+        return { user: savedUser, created: true };
+      });
+    } catch (error) {
+      if (
+        error instanceof ConflictException ||
+        !this.isUniqueViolation(error)
+      ) {
+        throw error;
+      }
+
+      const existingIdentity = await this.findGoogleIdentity(googleUser.sub);
+      if (existingIdentity) {
+        return { user: this.getIdentityUser(existingIdentity), created: false };
+      }
+
+      throw new ConflictException(
+        'El email ya está registrado con otro método de autenticación',
+      );
+    }
+  }
+
+  private isUniqueViolation(error: unknown): boolean {
+    return (
+      typeof error === 'object' &&
+      error !== null &&
+      'code' in error &&
+      (error as { code?: string }).code === '23505'
+    );
+  }
+
+  private normalizeEmail(email: string): string {
+    return email.trim().toLowerCase();
   }
 }

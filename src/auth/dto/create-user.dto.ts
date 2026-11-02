@@ -1,5 +1,4 @@
 import {
-  IsBoolean,
   IsEmail,
   IsOptional,
   IsString,
@@ -17,10 +16,6 @@ export class CreateUserDto {
     message: 'La contraseña no puede exceder 128 caracteres',
   })
   password: string;
-
-  @IsOptional()
-  @IsBoolean()
-  isVerify?: boolean;
 
   @IsString()
   @Length(3, 50)
