@@ -38,7 +38,9 @@ export class OnboardingCompletedGuard implements CanActivate {
 
     const restaurant =
       request.restaurant ??
-      (await this.restaurantRepository.findOne({ where: { ownerId: user.id } }));
+      (await this.restaurantRepository.findOne({
+        where: { ownerId: user.id },
+      }));
     if (!restaurant || !user.isVerify) {
       throw new ForbiddenException({
         code: 'ONBOARDING_NOT_COMPLETED',

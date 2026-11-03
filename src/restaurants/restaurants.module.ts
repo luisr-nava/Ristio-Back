@@ -9,7 +9,11 @@ import { RestaurantsService } from './restaurants.service.js';
 import { MenuModule } from '../menu/menu.module.js';
 
 @Module({
-  imports: [TypeOrmModule.forFeature([Restaurant, User]), AuthModule, MenuModule],
+  imports: [
+    TypeOrmModule.forFeature([Restaurant, User]),
+    AuthModule,
+    MenuModule,
+  ],
   controllers: [RestaurantsController],
   providers: [RestaurantsService, CloudinaryService],
 })

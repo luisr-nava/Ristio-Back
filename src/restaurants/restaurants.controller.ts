@@ -46,11 +46,7 @@ export class RestaurantsController {
   }
 
   @Patch('me')
-  @UseGuards(
-    JwtAuthGuard,
-    OnboardingCompletedGuard,
-    RestaurantOwnerGuard,
-  )
+  @UseGuards(JwtAuthGuard, OnboardingCompletedGuard, RestaurantOwnerGuard)
   @UseInterceptors(
     FileInterceptor('image', {
       limits: { fileSize: 5 * 1024 * 1024, files: 1 },

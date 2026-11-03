@@ -24,8 +24,8 @@ export class StaffRolesGuard implements CanActivate {
     );
     if (!roles?.length) return true;
 
-    const employee = context.switchToHttp().getRequest().staff
-      ?.employee as Employee | undefined;
+    const employee = context.switchToHttp().getRequest().staff?.employee as
+      Employee | undefined;
     if (!employee) {
       throw new UnauthorizedException('Sesión de empleado inválida o vencida.');
     }

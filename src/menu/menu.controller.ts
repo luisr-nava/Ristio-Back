@@ -26,11 +26,7 @@ import { MenuService } from './menu.service.js';
 type RestaurantRequest = { user: User; restaurant?: Restaurant };
 
 @Controller('menu/categories')
-@UseGuards(
-  JwtAuthGuard,
-  OnboardingCompletedGuard,
-  RestaurantOwnerGuard,
-)
+@UseGuards(JwtAuthGuard, OnboardingCompletedGuard, RestaurantOwnerGuard)
 export class MenuController {
   constructor(private readonly menuService: MenuService) {}
 
@@ -40,13 +36,9 @@ export class MenuController {
   }
 
   @Post()
-  create(
-    @Req() request: RestaurantRequest,
-    @Body() dto: CreateCategoryDto,
-  ) {
+  create(@Req() request: RestaurantRequest, @Body() dto: CreateCategoryDto) {
     return this.menuService.createCategory(request.restaurant!.id, dto);
   }
-
 
   @Put('order')
   updateOrder(
@@ -70,7 +62,11 @@ export class MenuController {
     @Req() request: RestaurantRequest,
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
   ) {
-    return this.menuService.archiveCategory(request.restaurant!.id, id, request.user.id);
+    return this.menuService.archiveCategory(
+      request.restaurant!.id,
+      id,
+      request.user.id,
+    );
   }
 
   @Post(':id/restore')

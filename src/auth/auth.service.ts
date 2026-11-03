@@ -302,7 +302,9 @@ export class AuthService {
       }
 
       if (verificationCode.expiresAt <= now) {
-        await tokenRepository.update(verificationCode.id, { invalidatedAt: now });
+        await tokenRepository.update(verificationCode.id, {
+          invalidatedAt: now,
+        });
         return false;
       }
 
@@ -341,7 +343,9 @@ export class AuthService {
     });
 
     if (!result) {
-      throw new BadRequestException('Código de verificación inválido o vencido.');
+      throw new BadRequestException(
+        'Código de verificación inválido o vencido.',
+      );
     }
 
     return { message: 'Correo electrónico verificado correctamente.' };
@@ -426,7 +430,9 @@ export class AuthService {
         );
       }
     } catch {
-      this.logger.warn('Onboarding OTP could not be sent after restaurant creation.');
+      this.logger.warn(
+        'Onboarding OTP could not be sent after restaurant creation.',
+      );
     }
   }
 
@@ -756,11 +762,7 @@ export class AuthService {
       let codeHash = '';
       let codeFingerprint = '';
       let foundDifferentCode = false;
-      for (
-        let attempt = 0;
-        attempt < MAX_CODE_GENERATION_ATTEMPTS;
-        attempt++
-      ) {
+      for (let attempt = 0; attempt < MAX_CODE_GENERATION_ATTEMPTS; attempt++) {
         code = randomInt(0, 1_000_000).toString().padStart(6, '0');
         codeHash = this.hashVerificationCode(userId, code);
         codeFingerprint = this.hashVerificationCodeFingerprint(code);

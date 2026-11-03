@@ -49,12 +49,26 @@ export class CloudinaryService {
     });
   }
 
-  async uploadProductImage(restaurantId: string, image: Buffer): Promise<UploadedRestaurantImage> {
+  async uploadProductImage(
+    restaurantId: string,
+    image: Buffer,
+  ): Promise<UploadedRestaurantImage> {
     return new Promise((resolve, reject) => {
-      const stream = cloudinary.uploader.upload_stream({ folder: `ristio/restaurants/${restaurantId}/products`, resource_type: 'image', overwrite: false, unique_filename: true }, (error, result) => {
-        if (error || !result?.secure_url || !result.public_id) return reject(error ?? new Error('Cloudinary did not return image data.'));
-        resolve({ secureUrl: result.secure_url, publicId: result.public_id });
-      });
+      const stream = cloudinary.uploader.upload_stream(
+        {
+          folder: `ristio/restaurants/${restaurantId}/products`,
+          resource_type: 'image',
+          overwrite: false,
+          unique_filename: true,
+        },
+        (error, result) => {
+          if (error || !result?.secure_url || !result.public_id)
+            return reject(
+              error ?? new Error('Cloudinary did not return image data.'),
+            );
+          resolve({ secureUrl: result.secure_url, publicId: result.public_id });
+        },
+      );
       stream.end(image);
     });
   }
@@ -64,7 +78,9 @@ export class CloudinaryService {
     publicId: string,
   ): Promise<boolean> {
     if (!this.belongsToRestaurant(restaurantId, publicId)) {
-      this.logger.warn('Refused to remove an image outside the restaurant folder.');
+      this.logger.warn(
+        'Refused to remove an image outside the restaurant folder.',
+      );
       return false;
     }
 
@@ -76,7 +92,9 @@ export class CloudinaryService {
 
       const removed = result.result === 'ok' || result.result === 'not found';
       if (!removed) {
-        this.logger.warn('Cloudinary did not confirm restaurant image deletion.');
+        this.logger.warn(
+          'Cloudinary did not confirm restaurant image deletion.',
+        );
       }
 
       return removed;

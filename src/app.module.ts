@@ -6,6 +6,7 @@ import { AuthModule } from './auth/auth.module.js';
 import { RestaurantsModule } from './restaurants/restaurants.module.js';
 import { MenuModule } from './menu/menu.module.js';
 import { EmployeesModule } from './employees/employees.module.js';
+import { FloorsModule } from './floors/floors.module.js';
 import { typeORMConfig } from './config/typeorm.config.js';
 
 @Module({
@@ -19,6 +20,7 @@ import { typeORMConfig } from './config/typeorm.config.js';
     AuthModule,
     MenuModule,
     EmployeesModule,
+    FloorsModule,
     RestaurantsModule,
   ],
   // controllers: [AppController],

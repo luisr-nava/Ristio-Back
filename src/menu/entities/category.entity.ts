@@ -10,10 +10,14 @@ import {
 } from 'typeorm';
 import { Restaurant } from '../../restaurants/entities/restaurant.entity.js';
 
-@Index('UQ_category_active_name_per_restaurant', ['restaurantId', 'normalizedName'], {
-  unique: true,
-  where: '"deletedAt" IS NULL',
-})
+@Index(
+  'UQ_category_active_name_per_restaurant',
+  ['restaurantId', 'normalizedName'],
+  {
+    unique: true,
+    where: '"deletedAt" IS NULL',
+  },
+)
 @Index('UQ_category_preset_per_restaurant', ['restaurantId', 'presetKey'], {
   unique: true,
 })

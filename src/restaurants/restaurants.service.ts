@@ -94,7 +94,10 @@ export class RestaurantsService {
             imagePublicId: uploadedImage?.publicId,
           }),
         );
-        await this.menuService.createDefaultCategories(manager, savedRestaurant.id);
+        await this.menuService.createDefaultCategories(
+          manager,
+          savedRestaurant.id,
+        );
         return savedRestaurant;
       });
     } catch (error) {
@@ -181,7 +184,7 @@ export class RestaurantsService {
 
         const previousImage =
           uploadedImage || dto.removeImage === true
-            ? ownedRestaurant.imagePublicId ?? null
+            ? (ownedRestaurant.imagePublicId ?? null)
             : null;
         const savedRestaurant = Object.keys(changes).length
           ? await restaurantRepository.save(
@@ -240,7 +243,9 @@ export class RestaurantsService {
     });
   }
 
-  private async getOwnedCompletedRestaurant(ownerId: string): Promise<Restaurant> {
+  private async getOwnedCompletedRestaurant(
+    ownerId: string,
+  ): Promise<Restaurant> {
     const [owner, restaurant] = await Promise.all([
       this.dataSource.getRepository(User).findOne({ where: { id: ownerId } }),
       this.restaurantRepository.findOne({ where: { ownerId } }),
@@ -299,9 +304,7 @@ export class RestaurantsService {
     }
   }
 
-  private buildUpdatePayload(
-    dto: UpdateRestaurantDto,
-  ): Partial<Restaurant> {
+  private buildUpdatePayload(dto: UpdateRestaurantDto): Partial<Restaurant> {
     const changes: Partial<Restaurant> = {};
 
     if (this.hasField(dto, 'restaurantName')) {
@@ -317,7 +320,12 @@ export class RestaurantsService {
       changes.timezone = dto.timezone;
     }
 
-    for (const field of ['address', 'phone', 'businessEmail', 'taxId'] as const) {
+    for (const field of [
+      'address',
+      'phone',
+      'businessEmail',
+      'taxId',
+    ] as const) {
       if (this.hasField(dto, field)) {
         changes[field] = dto[field] ?? null;
       }
@@ -372,9 +380,9 @@ export class RestaurantsService {
       buffer[2] === 0xff;
     const isPng =
       buffer.length >= 8 &&
-      buffer.subarray(0, 8).equals(
-        Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-      );
+      buffer
+        .subarray(0, 8)
+        .equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
     const isWebp =
       buffer.length >= 12 &&
       buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&

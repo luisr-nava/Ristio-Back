@@ -10,7 +10,10 @@ import { MenuService } from './menu.service.js';
 import { CloudinaryService } from '../restaurants/cloudinary.service.js';
 
 @Module({
-  imports: [TypeOrmModule.forFeature([Category, Product, ProductDeletion]), AuthModule],
+  imports: [
+    TypeOrmModule.forFeature([Category, Product, ProductDeletion]),
+    AuthModule,
+  ],
   controllers: [MenuController, ProductsController],
   providers: [MenuService, CloudinaryService],
   exports: [MenuService],

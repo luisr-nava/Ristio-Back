@@ -52,18 +52,21 @@ export class EmployeesController {
     return this.s.create(r.restaurant.id, d);
   }
   @UseGuards(JwtAuthGuard, OnboardingCompletedGuard, RestaurantOwnerGuard)
-  @Get() list(@Req() r: any, @Query() q: ListEmployeesDto) {
+  @Get()
+  list(@Req() r: any, @Query() q: ListEmployeesDto) {
     return this.s.list(r.restaurant.id, q);
   }
   @UseGuards(JwtAuthGuard, OnboardingCompletedGuard, RestaurantOwnerGuard)
-  @Get(':id') one(
+  @Get(':id')
+  one(
     @Req() r: any,
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
   ) {
     return this.s.one(r.restaurant.id, id);
   }
   @UseGuards(JwtAuthGuard, OnboardingCompletedGuard, RestaurantOwnerGuard)
-  @Patch(':id') update(
+  @Patch(':id')
+  update(
     @Req() r: any,
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
     @Body() d: UpdateEmployeeDto,
@@ -71,7 +74,8 @@ export class EmployeesController {
     return this.s.update(r.restaurant.id, id, d);
   }
   @UseGuards(JwtAuthGuard, OnboardingCompletedGuard, RestaurantOwnerGuard)
-  @Patch(':id/status') status(
+  @Patch(':id/status')
+  status(
     @Req() r: any,
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
     @Body() d: EmployeeStatusDto,
@@ -79,7 +83,8 @@ export class EmployeesController {
     return this.s.status(r.restaurant.id, id, d);
   }
   @UseGuards(JwtAuthGuard, OnboardingCompletedGuard, RestaurantOwnerGuard)
-  @Patch(':id/password') pass(
+  @Patch(':id/password')
+  pass(
     @Req() r: any,
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
     @Body() d: EmployeePasswordDto,
@@ -87,7 +92,8 @@ export class EmployeesController {
     return this.s.password(r.restaurant.id, id, d);
   }
   @UseGuards(JwtAuthGuard, OnboardingCompletedGuard, RestaurantOwnerGuard)
-  @Delete(':id') del(
+  @Delete(':id')
+  del(
     @Req() r: any,
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
   ) {

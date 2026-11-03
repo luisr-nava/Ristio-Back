@@ -24,35 +24,30 @@ interface EnvVars {
 }
 
 const log = new Logger('EnvVars - ');
-const envVarsSchema = Joi
-  .object({
-    PORT: Joi.number().port().required(),
-    DB_HOST: Joi.string().hostname().required(),
-    DB_PORT: Joi.number().port().required(),
-    DB_USERNAME: Joi.string().min(1).required(),
-    DB_PASSWORD: Joi.string().min(8).required(),
-    DB_NAME: Joi.string().min(3).max(63).required(),
-    JWT_SECRET: Joi.string().min(32).required().messages({
-      'string.min':
-        'JWT_SECRET debe tener al menos 32 caracteres para ser seguro',
-    }),
-    GOOGLE_CLIENT_ID: Joi.string().trim().required(),
-    EMAIL_VERIFICATION_CODE_SECRET: Joi.string().min(32).required(),
-    BREVO_API_KEY: Joi.string().trim().required(),
-    BREVO_SENDER_EMAIL: Joi.string().email().required(),
-    BREVO_SENDER_NAME: Joi.string().trim().min(1).max(100).required(),
+const envVarsSchema = Joi.object({
+  PORT: Joi.number().port().required(),
+  DB_HOST: Joi.string().hostname().required(),
+  DB_PORT: Joi.number().port().required(),
+  DB_USERNAME: Joi.string().min(1).required(),
+  DB_PASSWORD: Joi.string().min(8).required(),
+  DB_NAME: Joi.string().min(3).max(63).required(),
+  JWT_SECRET: Joi.string().min(32).required().messages({
+    'string.min':
+      'JWT_SECRET debe tener al menos 32 caracteres para ser seguro',
+  }),
+  GOOGLE_CLIENT_ID: Joi.string().trim().required(),
+  EMAIL_VERIFICATION_CODE_SECRET: Joi.string().min(32).required(),
+  BREVO_API_KEY: Joi.string().trim().required(),
+  BREVO_SENDER_EMAIL: Joi.string().email().required(),
+  BREVO_SENDER_NAME: Joi.string().trim().min(1).max(100).required(),
 
-    FRONTEND_URL: Joi.string().uri().required(),
-    NODE_ENV: Joi
-      .string()
-      .valid('development', 'production', 'test')
-      .optional(),
+  FRONTEND_URL: Joi.string().uri().required(),
+  NODE_ENV: Joi.string().valid('development', 'production', 'test').optional(),
 
-    CLOUDINARY_CLOUD_NAME: Joi.string().min(3).max(63).required(),
-    CLOUDINARY_API_KEY: Joi.string().min(3).max(63).required(),
-    CLOUDINARY_API_SECRET: Joi.string().min(3).max(63).required(),
-  })
-  .unknown(true);
+  CLOUDINARY_CLOUD_NAME: Joi.string().min(3).max(63).required(),
+  CLOUDINARY_API_KEY: Joi.string().min(3).max(63).required(),
+  CLOUDINARY_API_SECRET: Joi.string().min(3).max(63).required(),
+}).unknown(true);
 
 const { error, value } = envVarsSchema.validate(process.env);
 if (error) {
