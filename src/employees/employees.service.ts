@@ -1,0 +1,213 @@
+import {
+  ConflictException,
+  Injectable,
+  NotFoundException,
+  UnauthorizedException,
+} from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import * as bcrypt from 'bcrypt';
+import { DataSource, Repository } from 'typeorm';
+import { JwtService } from '@nestjs/jwt';
+import { Restaurant } from '../restaurants/entities/restaurant.entity.js';
+import {
+  CreateEmployeeDto,
+  EmployeeLoginDto,
+  EmployeePasswordDto,
+  EmployeeStatusDto,
+  ListEmployeesDto,
+  UpdateEmployeeDto,
+} from './dto/employee.dto.js';
+import { Employee } from './entities/employee.entity.js';
+@Injectable()
+export class EmployeesService {
+  constructor(
+    @InjectRepository(Employee) private repo: Repository<Employee>,
+    private ds: DataSource,
+    private jwt: JwtService,
+  ) {}
+  private email(e: string) {
+    return e.trim().toLowerCase();
+  }
+  private out(e: Employee) {
+    return {
+      id: e.id,
+      firstName: e.firstName,
+      lastName: e.lastName,
+      email: e.email,
+      role: e.role,
+      isActive: e.isActive,
+      createdAt: e.createdAt,
+      updatedAt: e.updatedAt,
+    };
+  }
+  async create(r: string, d: CreateEmployeeDto) {
+    try {
+      const e = this.repo.create({
+        ...d,
+        email: this.email(d.email),
+        normalizedEmail: this.email(d.email),
+        passwordHash: await bcrypt.hash(d.password, 10),
+        restaurantId: r,
+      });
+      return this.out(await this.repo.save(e));
+    } catch (e) {
+      if ((e as any).code === '23505')
+        throw new ConflictException({
+          code: 'EMPLOYEE_EMAIL_ALREADY_EXISTS',
+          message: 'Ya existe un empleado activo con ese correo.',
+        });
+      throw e;
+    }
+  }
+  async list(r: string, q: ListEmployeesDto) {
+    const p = q.page ?? 1,
+      l = q.limit ?? 20;
+    const qb = this.repo
+      .createQueryBuilder('e')
+      .where('e.restaurantId=:r', { r });
+    if (q.status === 'archived') qb.andWhere('e.deletedAt IS NOT NULL');
+    else if (q.status === 'inactive')
+      qb.andWhere('e.deletedAt IS NULL AND e.isActive=false');
+    else if (q.status !== 'all')
+      qb.andWhere('e.deletedAt IS NULL AND e.isActive=true');
+    if (q.role) qb.andWhere('e.role=:role', { role: q.role });
+    if (q.search)
+      qb.andWhere(
+        '(LOWER(e.firstName) LIKE :s OR LOWER(e.lastName) LIKE :s OR e.normalizedEmail LIKE :s)',
+        { s: `%${q.search.trim().toLowerCase()}%` },
+      );
+    const cols = {
+      firstName: 'e.firstName',
+      lastName: 'e.lastName',
+      createdAt: 'e.createdAt',
+    } as const;
+    const [x, total] = await qb
+      .orderBy(
+        cols[q.sortBy ?? 'firstName'],
+        q.order === 'desc' ? 'DESC' : 'ASC',
+      )
+      .addOrderBy('e.id', 'ASC')
+      .skip((p - 1) * l)
+      .take(l)
+      .getManyAndCount();
+    const totalPages = Math.ceil(total / l);
+    return {
+      data: x.map((e) => this.out(e)),
+      meta: {
+        page: p,
+        limit: l,
+        total,
+        totalPages,
+        hasNextPage: p < totalPages,
+        hasPreviousPage: p > 1,
+      },
+    };
+  }
+  async one(r: string, id: string) {
+    return this.out(await this.find(r, id));
+  }
+  async update(r: string, id: string, d: UpdateEmployeeDto) {
+    const e = await this.find(r, id);
+    if (d.email) {
+      e.email = this.email(d.email);
+      e.normalizedEmail = e.email;
+    }
+    if (d.firstName) e.firstName = d.firstName.trim();
+    if (d.lastName) e.lastName = d.lastName.trim();
+    if (d.role) e.role = d.role;
+    return this.out(await this.repo.save(e));
+  }
+  async status(r: string, id: string, d: EmployeeStatusDto) {
+    const e = await this.find(r, id);
+    e.isActive = d.isActive;
+    e.tokenVersion++;
+    return this.out(await this.repo.save(e));
+  }
+  async password(r: string, id: string, d: EmployeePasswordDto) {
+    const e = await this.find(r, id);
+    e.passwordHash = await bcrypt.hash(d.password, 10);
+    e.tokenVersion++;
+    await this.repo.save(e);
+    return { message: 'Contraseña actualizada correctamente.' };
+  }
+  async archive(r: string, id: string, by: string) {
+    const e = await this.find(r, id);
+    if (e.deletedAt)
+      throw new ConflictException({
+        code: 'EMPLOYEE_ARCHIVED',
+        message: 'El empleado ya está archivado.',
+      });
+    e.deletedAt = new Date();
+    e.deletedBy = by;
+    e.isActive = false;
+    e.tokenVersion++;
+    return this.out(await this.repo.save(e));
+  }
+  async login(d: EmployeeLoginDto) {
+    const e = await this.repo.findOne({
+      where: {
+        restaurantId: d.restaurantId,
+        normalizedEmail: this.email(d.email),
+      },
+    });
+    if (
+      !e ||
+      e.deletedAt ||
+      !e.isActive ||
+      !(await bcrypt.compare(d.password, e.passwordHash))
+    )
+      throw new UnauthorizedException({
+        code: 'INVALID_CREDENTIALS',
+        message: 'Correo electrónico o contraseña incorrectos.',
+      });
+    const restaurant = await this.ds
+      .getRepository(Restaurant)
+      .findOneBy({ id: d.restaurantId });
+    if (!restaurant)
+      throw new UnauthorizedException({
+        code: 'INVALID_CREDENTIALS',
+        message: 'Correo electrónico o contraseña incorrectos.',
+      });
+    const accessToken = await this.jwt.signAsync({
+      sub: e.id,
+      restaurantId: e.restaurantId,
+      type: 'staff',
+      tokenVersion: e.tokenVersion,
+      role: e.role,
+    });
+    return {
+      accessToken,
+      tokenType: 'Bearer',
+      employee: this.out(e),
+      restaurant: {
+        id: restaurant.id,
+        name: restaurant.name,
+        currencyCode: restaurant.currencyCode,
+      },
+    };
+  }
+  async me(id: string) {
+    const e = await this.repo.findOne({
+      where: { id },
+      relations: { restaurant: true },
+    });
+    if (!e || e.deletedAt || !e.isActive) throw new UnauthorizedException();
+    return {
+      employee: this.out(e),
+      restaurant: {
+        id: e.restaurant.id,
+        name: e.restaurant.name,
+        currencyCode: e.restaurant.currencyCode,
+      },
+    };
+  }
+  private async find(r: string, id: string) {
+    const e = await this.repo.findOneBy({ id, restaurantId: r });
+    if (!e)
+      throw new NotFoundException({
+        code: 'EMPLOYEE_NOT_FOUND',
+        message: 'Empleado no encontrado.',
+      });
+    return e;
+  }
+}

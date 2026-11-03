@@ -28,6 +28,9 @@ export class JwtStrategy extends PassportStrategy(Strategy, 'jwt') {
     },
   ) {
     const { sub } = payload;
+    if ((payload as { type?: string }).type === 'staff') {
+      throw new UnauthorizedException('Token de Staff no válido para Owner');
+    }
 
     const token = req.headers.authorization?.replace('Bearer ', '');
 

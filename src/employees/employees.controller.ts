@@ -1,0 +1,96 @@
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  Param,
+  ParseUUIDPipe,
+  Patch,
+  Post,
+  Query,
+  Req,
+  UseGuards,
+} from '@nestjs/common';
+import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard.js';
+import { OnboardingCompletedGuard } from '../auth/guards/onboarding-completed.guard.js';
+import { RestaurantOwnerGuard } from '../auth/guards/restaurant-owner.guard.js';
+import {
+  CreateEmployeeDto,
+  EmployeeLoginDto,
+  EmployeePasswordDto,
+  EmployeeStatusDto,
+  ListEmployeesDto,
+  UpdateEmployeeDto,
+} from './dto/employee.dto.js';
+import { EmployeesService } from './employees.service.js';
+import { StaffJwtGuard } from './guards/staff-jwt.guard.js';
+@Controller('employees')
+export class EmployeesController {
+  constructor(private s: EmployeesService) {}
+  @Post('auth/login') login(@Body() d: EmployeeLoginDto) {
+    return this.s.login(d);
+  }
+  @Get('auth/me')
+  @UseGuards(StaffJwtGuard)
+  me(@Req() r: any) {
+    const { employee, restaurant } = r.staff;
+    return {
+      employee: {
+        id: employee.id,
+        firstName: employee.firstName,
+        lastName: employee.lastName,
+        email: employee.email,
+        role: employee.role,
+        isActive: employee.isActive,
+      },
+      restaurant: { id: restaurant.id, name: restaurant.name },
+    };
+  }
+  @UseGuards(JwtAuthGuard, OnboardingCompletedGuard, RestaurantOwnerGuard)
+  @Post()
+  create(@Req() r: any, @Body() d: CreateEmployeeDto) {
+    return this.s.create(r.restaurant.id, d);
+  }
+  @UseGuards(JwtAuthGuard, OnboardingCompletedGuard, RestaurantOwnerGuard)
+  @Get() list(@Req() r: any, @Query() q: ListEmployeesDto) {
+    return this.s.list(r.restaurant.id, q);
+  }
+  @UseGuards(JwtAuthGuard, OnboardingCompletedGuard, RestaurantOwnerGuard)
+  @Get(':id') one(
+    @Req() r: any,
+    @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
+  ) {
+    return this.s.one(r.restaurant.id, id);
+  }
+  @UseGuards(JwtAuthGuard, OnboardingCompletedGuard, RestaurantOwnerGuard)
+  @Patch(':id') update(
+    @Req() r: any,
+    @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
+    @Body() d: UpdateEmployeeDto,
+  ) {
+    return this.s.update(r.restaurant.id, id, d);
+  }
+  @UseGuards(JwtAuthGuard, OnboardingCompletedGuard, RestaurantOwnerGuard)
+  @Patch(':id/status') status(
+    @Req() r: any,
+    @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
+    @Body() d: EmployeeStatusDto,
+  ) {
+    return this.s.status(r.restaurant.id, id, d);
+  }
+  @UseGuards(JwtAuthGuard, OnboardingCompletedGuard, RestaurantOwnerGuard)
+  @Patch(':id/password') pass(
+    @Req() r: any,
+    @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
+    @Body() d: EmployeePasswordDto,
+  ) {
+    return this.s.password(r.restaurant.id, id, d);
+  }
+  @UseGuards(JwtAuthGuard, OnboardingCompletedGuard, RestaurantOwnerGuard)
+  @Delete(':id') del(
+    @Req() r: any,
+    @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
+  ) {
+    return this.s.archive(r.restaurant.id, id, r.user.id);
+  }
+}
