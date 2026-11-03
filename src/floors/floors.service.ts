@@ -4,15 +4,23 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, EntityManager, Repository } from 'typeorm';
+import { DataSource, EntityManager, In, IsNull, Repository } from 'typeorm';
 import { Restaurant } from '../restaurants/entities/restaurant.entity.js';
+import { BarSeat } from '../service-locations/entities/bar-seat.entity.js';
+import {
+  ServiceLocation,
+  ServiceLocationType,
+} from '../service-locations/entities/service-location.entity.js';
+import { TableGroupLocation } from '../table-groups/entities/table-group-location.entity.js';
+import { TableGroup } from '../table-groups/entities/table-group.entity.js';
+import { Account, AccountStatus } from '../orders/entities/account.entity.js';
+import { AccountLocation } from '../orders/entities/account-location.entity.js';
 import {
   CreateFloorDto,
   ListFloorsDto,
   UpdateFloorDto,
 } from './dto/floor.dto.js';
 import { Floor } from './entities/floor.entity.js';
-import { IsNull } from 'typeorm';
 
 @Injectable()
 export class FloorsService {
@@ -141,6 +149,91 @@ export class FloorsService {
         code: 'FLOOR_NOT_FOUND',
         message: 'Piso no encontrado.',
       });
+    const locations = await this.ds
+      .getRepository(ServiceLocation)
+      .createQueryBuilder('location')
+      .where('location.floorId = :floorId', { floorId: floor.id })
+      .andWhere('location.restaurantId = :restaurantId', { restaurantId })
+      .andWhere('location.deletedAt IS NULL')
+      .orderBy('location.name', 'ASC')
+      .addOrderBy('location.id', 'ASC')
+      .getMany();
+    const barIds = locations
+      .filter((location) => location.type === ServiceLocationType.BAR)
+      .map((location) => location.id);
+    const barSeats = barIds.length
+      ? await this.ds.getRepository(BarSeat).find({
+          where: { barId: In(barIds), deletedAt: IsNull() },
+          order: { barId: 'ASC', seatNumber: 'ASC', id: 'ASC' },
+        })
+      : [];
+    const seatsByBar = new Map<string, BarSeat[]>();
+    for (const seat of barSeats) {
+      const seats = seatsByBar.get(seat.barId) ?? [];
+      seats.push(seat);
+      seatsByBar.set(seat.barId, seats);
+    }
+    const occupancyRows = await this.ds
+      .getRepository(AccountLocation)
+      .createQueryBuilder('accountLocation')
+      .innerJoin(Account, 'account', 'account.id = accountLocation.accountId')
+      .select('accountLocation.serviceLocationId', 'serviceLocationId')
+      .addSelect('accountLocation.barSeatId', 'barSeatId')
+      .addSelect('COUNT(accountLocation.id)', 'count')
+      .where('account.status = :status', { status: AccountStatus.OPEN })
+      .andWhere(
+        '(accountLocation.serviceLocationId IN (:...locationIds) OR accountLocation.barSeatId IN (:...seatIds))',
+        {
+          locationIds: locations.map((location) => location.id).length
+            ? locations.map((location) => location.id)
+            : ['00000000-0000-0000-0000-000000000000'],
+          seatIds: barSeats.map((seat) => seat.id).length
+            ? barSeats.map((seat) => seat.id)
+            : ['00000000-0000-0000-0000-000000000000'],
+        },
+      )
+      .groupBy('accountLocation.serviceLocationId')
+      .addGroupBy('accountLocation.barSeatId')
+      .getRawMany<{
+        serviceLocationId: string | null;
+        barSeatId: string | null;
+        count: string;
+      }>();
+    const openAccountsByLocation = new Map<string, number>();
+    const openAccountsBySeat = new Map<string, number>();
+    for (const row of occupancyRows) {
+      if (row.serviceLocationId)
+        openAccountsByLocation.set(row.serviceLocationId, Number(row.count));
+      if (row.barSeatId)
+        openAccountsBySeat.set(row.barSeatId, Number(row.count));
+    }
+    const groups = await this.ds.getRepository(TableGroup).find({
+      where: {
+        restaurantId,
+        floorId: floor.id,
+        dissolvedAt: IsNull(),
+      },
+      order: { createdAt: 'ASC', id: 'ASC' },
+    });
+    const memberships = groups.length
+      ? await this.ds.getRepository(TableGroupLocation).find({
+          where: {
+            groupId: In(groups.map((group) => group.id)),
+            releasedAt: IsNull(),
+          },
+          order: { groupId: 'ASC', serviceLocationId: 'ASC' },
+        })
+      : [];
+    const capacities = new Map(
+      locations.map((location) => [location.id, location.capacity]),
+    );
+    const locationIdsByGroup = new Map<string, string[]>();
+    for (const membership of memberships) {
+      if (!capacities.has(membership.serviceLocationId)) continue;
+      const locationIds = locationIdsByGroup.get(membership.groupId) ?? [];
+      locationIds.push(membership.serviceLocationId);
+      locationIdsByGroup.set(membership.groupId, locationIds);
+    }
     return {
       id: floor.id,
       name: floor.name,
@@ -150,6 +243,64 @@ export class FloorsService {
       isDefault: floor.isDefault,
       createdAt: floor.createdAt,
       updatedAt: floor.updatedAt,
+      locations: locations.map((location) => {
+        const seats = seatsByBar.get(location.id) ?? [];
+        const response = {
+          id: location.id,
+          floorId: location.floorId,
+          name: location.name,
+          type: location.type,
+          capacity:
+            location.type === ServiceLocationType.BAR
+              ? seats.length
+              : location.capacity,
+          shape: location.shape,
+          positionX: location.positionX,
+          positionY: location.positionY,
+          width: location.width,
+          height: location.height,
+          rotation: location.rotation,
+          assignedWaiterId: location.assignedWaiterId ?? null,
+          qrToken: location.qrToken ?? null,
+          isEnabled: location.isEnabled,
+          occupancyStatus:
+            (openAccountsByLocation.get(location.id) ?? 0) > 0
+              ? 'OCCUPIED'
+              : 'AVAILABLE',
+          openAccountsCount: openAccountsByLocation.get(location.id) ?? 0,
+          createdAt: location.createdAt,
+          updatedAt: location.updatedAt,
+        };
+        if (location.type !== ServiceLocationType.BAR) return response;
+
+        return {
+          ...response,
+          seats: seats.map((seat) => ({
+            id: seat.id,
+            seatNumber: seat.seatNumber,
+            isEnabled: seat.isEnabled,
+            occupancyStatus:
+              (openAccountsBySeat.get(seat.id) ?? 0) > 0
+                ? 'OCCUPIED'
+                : 'AVAILABLE',
+            createdAt: seat.createdAt,
+            updatedAt: seat.updatedAt,
+          })),
+        };
+      }),
+      tableGroups: groups.map((group) => {
+        const locationIds = (locationIdsByGroup.get(group.id) ?? []).sort();
+        return {
+          id: group.id,
+          floorId: group.floorId,
+          capacity: locationIds.reduce(
+            (total, locationId) => total + (capacities.get(locationId) ?? 0),
+            0,
+          ),
+          locationIds,
+          createdAt: group.createdAt,
+        };
+      }),
     };
   }
   async update(restaurantId: string, id: string, dto: UpdateFloorDto) {
@@ -212,6 +363,14 @@ export class FloorsService {
           code: 'FLOOR_ARCHIVED',
           message: 'El piso está archivado.',
         });
+      const locations = await manager.getRepository(ServiceLocation).count({
+        where: { floorId: floor.id, restaurantId, deletedAt: IsNull() },
+      });
+      if (locations > 0)
+        throw new ConflictException({
+          code: 'FLOOR_HAS_LOCATIONS',
+          message: 'No podés eliminar un piso que contiene mesas o barras.',
+        });
       floor.deletedAt = new Date();
       floor.deletedBy = deletedBy;
       return manager.getRepository(Floor).save(floor);
@@ -232,12 +391,10 @@ export class FloorsService {
   async restore(restaurantId: string, id: string) {
     try {
       const floor = await this.ds.transaction(async (manager) => {
-        const floor = await manager
-          .getRepository(Floor)
-          .findOne({
-            where: { id, restaurantId },
-            lock: { mode: 'pessimistic_write' },
-          });
+        const floor = await manager.getRepository(Floor).findOne({
+          where: { id, restaurantId },
+          lock: { mode: 'pessimistic_write' },
+        });
         if (!floor)
           throw new NotFoundException({
             code: 'FLOOR_NOT_FOUND',

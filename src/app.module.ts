@@ -7,6 +7,9 @@ import { RestaurantsModule } from './restaurants/restaurants.module.js';
 import { MenuModule } from './menu/menu.module.js';
 import { EmployeesModule } from './employees/employees.module.js';
 import { FloorsModule } from './floors/floors.module.js';
+import { ServiceLocationsModule } from './service-locations/service-locations.module.js';
+import { TableGroupsModule } from './table-groups/table-groups.module.js';
+import { OrdersModule } from './orders/orders.module.js';
 import { typeORMConfig } from './config/typeorm.config.js';
 
 @Module({
@@ -21,6 +24,9 @@ import { typeORMConfig } from './config/typeorm.config.js';
     MenuModule,
     EmployeesModule,
     FloorsModule,
+    ServiceLocationsModule,
+    TableGroupsModule,
+    OrdersModule,
     RestaurantsModule,
   ],
   // controllers: [AppController],
