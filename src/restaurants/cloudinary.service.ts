@@ -49,6 +49,16 @@ export class CloudinaryService {
     });
   }
 
+  async uploadProductImage(restaurantId: string, image: Buffer): Promise<UploadedRestaurantImage> {
+    return new Promise((resolve, reject) => {
+      const stream = cloudinary.uploader.upload_stream({ folder: `ristio/restaurants/${restaurantId}/products`, resource_type: 'image', overwrite: false, unique_filename: true }, (error, result) => {
+        if (error || !result?.secure_url || !result.public_id) return reject(error ?? new Error('Cloudinary did not return image data.'));
+        resolve({ secureUrl: result.secure_url, publicId: result.public_id });
+      });
+      stream.end(image);
+    });
+  }
+
   async removeRestaurantImage(
     restaurantId: string,
     publicId: string,

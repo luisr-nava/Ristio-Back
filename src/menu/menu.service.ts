@@ -12,6 +12,12 @@ import { ListCategoriesDto } from './dto/list-categories.dto.js';
 import { UpdateCategoryOrderDto } from './dto/update-category-order.dto.js';
 import { UpdateCategoryDto } from './dto/update-category.dto.js';
 import { Category } from './entities/category.entity.js';
+import { Product } from './entities/product.entity.js';
+import { ProductDeletion } from './entities/product-deletion.entity.js';
+import { CreateProductDto } from './dto/create-product.dto.js';
+import { ListProductsDto } from './dto/list-products.dto.js';
+import { UpdateProductDto } from './dto/update-product.dto.js';
+import { CloudinaryService, UploadedRestaurantImage } from '../restaurants/cloudinary.service.js';
 
 const DEFAULT_CATEGORIES = [
   { name: 'Bebidas', presetKey: 'bebidas' },
@@ -33,7 +39,12 @@ export class MenuService {
   constructor(
     @InjectRepository(Category)
     private readonly categoryRepository: Repository<Category>,
+    @InjectRepository(Product)
+    private readonly productRepository: Repository<Product>,
+    @InjectRepository(ProductDeletion)
+    private readonly productDeletionRepository: Repository<ProductDeletion>,
     private readonly dataSource: DataSource,
+    private readonly cloudinaryService: CloudinaryService,
   ) {}
 
   async createDefaultCategories(
@@ -174,6 +185,9 @@ export class MenuService {
         if (category.presetKey) {
           this.throwDefaultCategoryDeleteReadonly();
         }
+        if (await manager.getRepository(Product).count({ where: { categoryId } })) {
+          throw new ConflictException({ code: 'CATEGORY_HAS_PRODUCTS', message: 'No podés eliminar una categoría que tiene productos asignados.' });
+        }
 
         category.deletedAt = new Date();
         category.deletedBy = userId;
@@ -182,6 +196,102 @@ export class MenuService {
     );
 
     return this.toResponse(category);
+  }
+
+  async createProduct(restaurantId: string, dto: CreateProductDto, image?: { buffer: Buffer; size: number }) {
+    this.validateProductImage(image);
+    await this.assertActiveCategory(restaurantId, dto.categoryId);
+    let uploaded: UploadedRestaurantImage | null = null;
+    if (image) uploaded = await this.cloudinaryService.uploadProductImage(restaurantId, image.buffer);
+    try {
+      const product = await this.dataSource.transaction(async (manager) => {
+        const category = await manager.getRepository(Category).findOne({ where: { id: dto.categoryId, restaurantId }, lock: { mode: 'pessimistic_write' } });
+        if (!category || category.deletedAt) this.throwCategoryNotFound();
+        return manager.getRepository(Product).save(manager.getRepository(Product).create({ restaurantId, categoryId: category.id, name: dto.name.trim(), description: dto.description ?? null, priceMinor: dto.priceMinor, isAvailable: dto.isAvailable ?? true, imageUrl: uploaded?.secureUrl ?? null, imagePublicId: uploaded?.publicId ?? null }));
+      });
+      const persisted = await this.productRepository.findOne({ where: { id: product.id }, relations: { restaurant: true, category: true } });
+      return this.toProductResponse(persisted!, persisted!.restaurant, persisted!.category);
+    } catch (error) {
+      if (uploaded) await this.cloudinaryService.removeRestaurantImage(restaurantId, uploaded.publicId);
+      throw error;
+    }
+  }
+
+  async listProducts(restaurantId: string, query: ListProductsDto) {
+    const page = query.page ?? 1, limit = query.limit ?? 20;
+    const columns = { name: 'product.name', priceMinor: 'product.priceMinor', createdAt: 'product.createdAt' } as const;
+    const qb = this.productRepository.createQueryBuilder('product').leftJoinAndSelect('product.category', 'category').leftJoinAndSelect('product.restaurant', 'restaurant').where('product.restaurantId = :restaurantId', { restaurantId });
+    if (query.status === 'archived') qb.andWhere('product.deletedAt IS NOT NULL'); else if (query.status !== 'all') qb.andWhere('product.deletedAt IS NULL');
+    if (query.categoryId) qb.andWhere('product.categoryId = :categoryId', { categoryId: query.categoryId });
+    if (query.search?.trim()) qb.andWhere('LOWER(product.name) LIKE :search', { search: `%${query.search.trim().toLowerCase()}%` });
+    const [products, total] = await qb.orderBy(columns[query.sortBy ?? 'name'], query.order === 'desc' ? 'DESC' : 'ASC').addOrderBy('product.id', 'ASC').skip((page - 1) * limit).take(limit).getManyAndCount();
+    const totalPages = Math.ceil(total / limit);
+    return { data: products.map((p) => this.toProductResponse(p, p.restaurant, p.category)), meta: { page, limit, total, totalPages, hasNextPage: page < totalPages, hasPreviousPage: page > 1 } };
+  }
+
+  async updateProduct(restaurantId: string, productId: string, dto: UpdateProductDto, image?: { buffer: Buffer; size: number }) {
+    if (image && dto.removeImage === true) throw new ConflictException({ code: 'PRODUCT_IMAGE_ACTION_CONFLICT', message: 'No podés subir y eliminar una imagen en la misma solicitud.' });
+    this.validateProductImage(image);
+    let uploaded: UploadedRestaurantImage | null = null;
+    if (image) uploaded = await this.cloudinaryService.uploadProductImage(restaurantId, image.buffer);
+    try {
+      const result = await this.dataSource.transaction(async (manager) => {
+        const products = manager.getRepository(Product), categories = manager.getRepository(Category);
+        const product = await products.findOne({ where: { id: productId, restaurantId }, lock: { mode: 'pessimistic_write' } });
+        if (!product) this.throwProductNotFound();
+        if (product!.deletedAt) throw new ConflictException({ code: 'PRODUCT_ARCHIVED', message: 'No se puede modificar un producto archivado.' });
+        if (dto.categoryId && dto.categoryId !== product!.categoryId) { const category = await categories.findOne({ where: { id: dto.categoryId, restaurantId }, lock: { mode: 'pessimistic_write' } }); if (!category || category.deletedAt) this.throwCategoryNotFound(); product!.categoryId = dto.categoryId; }
+        const old = uploaded || dto.removeImage ? product!.imagePublicId ?? null : null;
+        if (dto.name !== undefined) product!.name = dto.name.trim(); if (dto.description !== undefined) product!.description = dto.description ?? null; if (dto.priceMinor !== undefined) product!.priceMinor = dto.priceMinor; if (dto.isAvailable !== undefined) product!.isAvailable = dto.isAvailable;
+        if (uploaded) { product!.imageUrl = uploaded.secureUrl; product!.imagePublicId = uploaded.publicId; } else if (dto.removeImage) { product!.imageUrl = null; product!.imagePublicId = null; }
+        return { product: await products.save(product!), old };
+      });
+      const persisted = await this.productRepository.findOne({ where: { id: result.product.id }, relations: { restaurant: true, category: true } });
+      const pending = result.old ? !(await this.cloudinaryService.removeRestaurantImage(restaurantId, result.old)) : false;
+      return { product: this.toProductResponse(persisted!, persisted!.restaurant, persisted!.category), imageCleanupPending: pending };
+    } catch (error) { if (uploaded) await this.cloudinaryService.removeRestaurantImage(restaurantId, uploaded.publicId); throw error; }
+  }
+
+  async archiveProduct(restaurantId: string, productId: string, userId: string) {
+    const product = await this.dataSource.transaction(async (manager) => {
+      const repo = manager.getRepository(Product);
+      const product = await repo.findOne({ where: { id: productId, restaurantId }, lock: { mode: 'pessimistic_write' } });
+      if (!product) this.throwProductNotFound();
+      if (product!.deletedAt) throw new ConflictException({ code: 'PRODUCT_ARCHIVED', message: 'No se puede modificar un producto archivado.' });
+      product!.deletedAt = new Date(); product!.deletedBy = userId;
+      return repo.save(product!);
+    });
+    const persisted = await this.productRepository.findOne({ where: { id: product.id }, relations: { restaurant: true, category: true } });
+    return { ...this.toProductResponse(persisted!, persisted!.restaurant, persisted!.category), deletedAt: persisted!.deletedAt, deletedBy: persisted!.deletedBy };
+  }
+
+  async restoreProduct(restaurantId: string, productId: string) {
+    const product = await this.dataSource.transaction(async (manager) => {
+      const products = manager.getRepository(Product);
+      const product = await products.findOne({ where: { id: productId, restaurantId }, lock: { mode: 'pessimistic_write' } });
+      if (!product) this.throwProductNotFound();
+      if (!product!.deletedAt) throw new ConflictException({ code: 'PRODUCT_NOT_ARCHIVED', message: 'El producto no está archivado.' });
+      const category = await manager.getRepository(Category).findOne({ where: { id: product!.categoryId, restaurantId }, lock: { mode: 'pessimistic_write' } });
+      if (!category || category.deletedAt) throw new ConflictException({ code: 'PRODUCT_CATEGORY_UNAVAILABLE', message: 'La categoría asociada no está disponible.' });
+      product!.deletedAt = null; product!.deletedBy = null;
+      return products.save(product!);
+    });
+    const persisted = await this.productRepository.findOne({ where: { id: product.id }, relations: { restaurant: true, category: true } });
+    return this.toProductResponse(persisted!, persisted!.restaurant, persisted!.category);
+  }
+
+  async permanentlyDeleteProduct(restaurantId: string, productId: string, userId: string, confirm: true) {
+    const result = await this.dataSource.transaction(async (manager) => {
+      const product = await manager.getRepository(Product).findOne({ where: { id: productId, restaurantId }, lock: { mode: 'pessimistic_write' } });
+      if (!product) this.throwProductNotFound();
+      if (!product!.deletedAt) throw new ConflictException({ code: 'PRODUCT_NOT_ARCHIVED', message: 'El producto no está archivado.' });
+      const restaurant = await manager.getRepository(Restaurant).findOneByOrFail({ id: restaurantId });
+      const audit = await manager.getRepository(ProductDeletion).save({ originalProductId: product!.id, restaurantId, categoryId: product!.categoryId, productName: product!.name, priceMinor: product!.priceMinor, currencyCode: restaurant.currencyCode, deletedBy: userId, deletedAt: new Date(), imagePublicId: product!.imagePublicId ?? null, imageCleanupPending: Boolean(product!.imagePublicId) });
+      await manager.getRepository(Product).remove(product!); return audit;
+    });
+    let pending = result.imageCleanupPending;
+    if (result.imagePublicId) { const removed = await this.cloudinaryService.removeRestaurantImage(restaurantId, result.imagePublicId); pending = !removed; if (!pending) await this.productDeletionRepository.update(result.id, { imageCleanupPending: false }); }
+    return { deletedProductId: productId, permanentlyDeleted: true, imageCleanupPending: pending };
   }
 
   async restoreCategory(restaurantId: string, categoryId: string) {
@@ -301,6 +411,26 @@ export class MenuService {
       .replace(/\s+/g, ' ')
       .toLocaleLowerCase('es');
   }
+
+  private async assertActiveCategory(restaurantId: string, categoryId: string): Promise<void> {
+    const category = await this.categoryRepository.findOne({ where: { id: categoryId, restaurantId } });
+    if (!category || category.deletedAt) this.throwCategoryNotFound();
+  }
+
+  private validateProductImage(image?: { buffer: Buffer; size: number }): void {
+    if (!image) return;
+    if (image.size > 5 * 1024 * 1024) throw new ConflictException({ code: 'PRODUCT_IMAGE_TOO_LARGE', message: 'La imagen no puede superar los 5 MB.' });
+    const b = image.buffer;
+    const jpeg = b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff;
+    const png = b.length >= 8 && b.subarray(0, 8).equals(Buffer.from([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a]));
+    const webp = b.length >= 12 && b.subarray(0,4).toString('ascii') === 'RIFF' && b.subarray(8,12).toString('ascii') === 'WEBP';
+    if (!jpeg && !png && !webp) throw new ConflictException({ code: 'INVALID_PRODUCT_IMAGE', message: 'La imagen debe ser un archivo JPEG, PNG o WebP válido.' });
+  }
+
+  private toProductResponse(product: Product, restaurant: Restaurant, category: Category) {
+    return { id: product.id, name: product.name, description: product.description ?? null, priceMinor: product.priceMinor, currency: restaurant.currencyCode, isAvailable: product.isAvailable, image: product.imageUrl ?? null, category: { id: category.id, name: category.name, presetKey: category.presetKey ?? null }, createdAt: product.createdAt, updatedAt: product.updatedAt };
+  }
+  private throwProductNotFound(): never { throw new NotFoundException({ code: 'PRODUCT_NOT_FOUND', message: 'Producto no encontrado.' }); }
 
   private statusCondition(status?: ListCategoriesDto['status']): string {
     if (status === 'archived') {
