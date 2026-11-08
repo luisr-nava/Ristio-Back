@@ -6,6 +6,12 @@ import {
 } from '@nestjs/common';
 import { isUUID } from 'class-validator';
 import { DataSource, In, IsNull } from 'typeorm';
+import {
+  Account,
+  AccountServiceType,
+  AccountStatus,
+} from '../orders/entities/account.entity.js';
+import { AccountLocation } from '../orders/entities/account-location.entity.js';
 import { Floor } from '../floors/entities/floor.entity.js';
 import {
   ServiceLocation,
@@ -33,6 +39,7 @@ export class TableGroupsService {
     dto: CreateTableGroupDto,
   ) {
     const locationIds = dto.locationIds;
+
     if (
       !Array.isArray(locationIds) ||
       locationIds.length < 2 ||
@@ -52,6 +59,7 @@ export class TableGroupsService {
           where: { id: dto.floorId, restaurantId },
           lock: { mode: 'pessimistic_write' },
         });
+
         if (!floor || floor.deletedAt) {
           throw new NotFoundException({
             code: 'FLOOR_NOT_FOUND',
@@ -60,6 +68,7 @@ export class TableGroupsService {
         }
 
         const locations: ServiceLocation[] = [];
+
         for (const locationId of [...locationIds].sort()) {
           const location = await manager
             .getRepository(ServiceLocation)
@@ -82,12 +91,14 @@ export class TableGroupsService {
               message: 'Mesa no encontrada.',
             });
           }
+
           if (!location.isEnabled) {
             throw new BadRequestException({
               code: 'INVALID_TABLE_GROUP',
               message: 'Solo se pueden agrupar mesas habilitadas.',
             });
           }
+
           locations.push(location);
         }
 
@@ -99,6 +110,7 @@ export class TableGroupsService {
               releasedAt: IsNull(),
             },
           });
+
         if (activeMembership) {
           throw new ConflictException({
             code: 'TABLE_ALREADY_GROUPED',
@@ -107,6 +119,7 @@ export class TableGroupsService {
         }
 
         this.assertGroupGeometry(locations);
+
         const capacity = this.calculateTableCapacity(locations);
 
         const group = await manager.getRepository(TableGroup).save({
@@ -116,6 +129,7 @@ export class TableGroupsService {
           dissolvedAt: null,
           dissolvedBy: null,
         });
+
         await manager.getRepository(TableGroupLocation).save(
           locations.map((location) => ({
             groupId: group.id,
@@ -148,6 +162,7 @@ export class TableGroupsService {
           message: 'Una de las mesas ya pertenece a una agrupación activa.',
         });
       }
+
       throw error;
     }
   }
@@ -161,6 +176,7 @@ export class TableGroupsService {
       const initial = await manager.getRepository(TableGroup).findOne({
         where: { id: groupId, restaurantId },
       });
+
       if (!initial) {
         throw new NotFoundException({
           code: 'TABLE_GROUP_NOT_FOUND',
@@ -172,6 +188,7 @@ export class TableGroupsService {
         where: { id: initial.floorId, restaurantId },
         lock: { mode: 'pessimistic_write' },
       });
+
       if (!floor || floor.deletedAt) {
         throw new NotFoundException({
           code: 'FLOOR_NOT_FOUND',
@@ -183,12 +200,14 @@ export class TableGroupsService {
         where: { id: groupId, restaurantId, floorId: floor.id },
         lock: { mode: 'pessimistic_write' },
       });
+
       if (!group) {
         throw new NotFoundException({
           code: 'TABLE_GROUP_NOT_FOUND',
           message: 'Agrupación no encontrada.',
         });
       }
+
       if (group.dissolvedAt) {
         throw new ConflictException({
           code: 'TABLE_GROUP_ALREADY_DISSOLVED',
@@ -202,6 +221,7 @@ export class TableGroupsService {
           where: { groupId: group.id, releasedAt: IsNull() },
           order: { serviceLocationId: 'ASC' },
         });
+
       for (const membership of membershipReferences) {
         await manager.getRepository(ServiceLocation).findOne({
           where: { id: membership.serviceLocationId },
@@ -215,14 +235,59 @@ export class TableGroupsService {
           where: { groupId: group.id, releasedAt: IsNull() },
           order: { serviceLocationId: 'ASC' },
         });
+
+      if (activeMemberships.length < 2) {
+        throw new ConflictException({
+          code: 'INVALID_TABLE_GROUP_STATE',
+          message: 'La agrupación debe contener al menos dos mesas activas.',
+        });
+      }
+
+      const locationIds = activeMemberships.map(
+        (membership) => membership.serviceLocationId,
+      );
+
+      const sharedOpenAccount = await manager
+        .getRepository(AccountLocation)
+        .createQueryBuilder('accountLocation')
+        .innerJoin(Account, 'account', 'account.id = accountLocation.accountId')
+        .select('accountLocation.accountId', 'accountId')
+        .where('account.restaurantId = :restaurantId', { restaurantId })
+        .andWhere('account.status = :accountStatus', {
+          accountStatus: AccountStatus.OPEN,
+        })
+        .andWhere('account.serviceType = :serviceType', {
+          serviceType: AccountServiceType.DINE_IN,
+        })
+        .andWhere('accountLocation.serviceLocationId IN (:...locationIds)', {
+          locationIds,
+        })
+        .groupBy('accountLocation.accountId')
+        .having(
+          'COUNT(DISTINCT accountLocation.serviceLocationId) >= :minimumLocations',
+          { minimumLocations: 2 },
+        )
+        .getRawOne<{ accountId: string }>();
+
+      if (sharedOpenAccount) {
+        throw new ConflictException({
+          code: 'TABLE_GROUP_SHARED_ACCOUNT_OPEN',
+          message:
+            'No podés desunir mesas mientras exista una cuenta compartida abierta.',
+        });
+      }
+
       const dissolvedAt = new Date();
+
       activeMemberships.forEach((membership) => {
         membership.releasedAt = dissolvedAt;
       });
+
       await manager.getRepository(TableGroupLocation).save(activeMemberships);
 
       group.dissolvedAt = dissolvedAt;
       group.dissolvedBy = ownerId;
+
       await manager.getRepository(TableGroup).save(group);
 
       return {
@@ -253,6 +318,7 @@ export class TableGroupsService {
       const initial = await manager.getRepository(TableGroup).findOne({
         where: { id: groupId, restaurantId },
       });
+
       if (!initial) {
         throw new NotFoundException({
           code: 'TABLE_GROUP_NOT_FOUND',
@@ -264,6 +330,7 @@ export class TableGroupsService {
         where: { id: initial.floorId, restaurantId },
         lock: { mode: 'pessimistic_write' },
       });
+
       if (!floor || floor.deletedAt) {
         throw new NotFoundException({
           code: 'FLOOR_NOT_FOUND',
@@ -275,12 +342,14 @@ export class TableGroupsService {
         where: { id: groupId, restaurantId, floorId: floor.id },
         lock: { mode: 'pessimistic_write' },
       });
+
       if (!group) {
         throw new NotFoundException({
           code: 'TABLE_GROUP_NOT_FOUND',
           message: 'Agrupación no encontrada.',
         });
       }
+
       if (group.dissolvedAt) {
         throw new ConflictException({
           code: 'TABLE_GROUP_ALREADY_DISSOLVED',
@@ -294,6 +363,7 @@ export class TableGroupsService {
           where: { groupId: group.id, releasedAt: IsNull() },
           order: { serviceLocationId: 'ASC' },
         });
+
       if (membershipReferences.length < 2) {
         throw new ConflictException({
           code: 'INVALID_TABLE_GROUP_STATE',
@@ -302,6 +372,7 @@ export class TableGroupsService {
       }
 
       const locations: ServiceLocation[] = [];
+
       for (const membership of membershipReferences) {
         const location = await manager.getRepository(ServiceLocation).findOne({
           where: {
@@ -311,6 +382,7 @@ export class TableGroupsService {
           },
           lock: { mode: 'pessimistic_write' },
         });
+
         if (
           !location ||
           location.type !== ServiceLocationType.TABLE ||
@@ -323,6 +395,7 @@ export class TableGroupsService {
               'La agrupación contiene una mesa que ya no está disponible.',
           });
         }
+
         locations.push(location);
       }
 
@@ -332,6 +405,7 @@ export class TableGroupsService {
           where: { groupId: group.id, releasedAt: IsNull() },
           order: { serviceLocationId: 'ASC' },
         });
+
       if (activeMemberships.length < 2) {
         throw new ConflictException({
           code: 'INVALID_TABLE_GROUP_STATE',
@@ -340,13 +414,16 @@ export class TableGroupsService {
       }
 
       this.assertGroupGeometry(locations);
+
       const capacity = this.calculateTableCapacity(locations);
 
       const finalPositions = new Map<string, { x: number; y: number }>();
+
       for (const location of locations) {
         const rectangle = this.toRectangle(location);
         const x = rectangle.x + deltaX;
         const y = rectangle.y + deltaY;
+
         if (
           x < 0 ||
           y < 0 ||
@@ -358,10 +435,12 @@ export class TableGroupsService {
             message: 'La agrupación excede los límites del piso.',
           });
         }
+
         finalPositions.set(location.id, { x, y });
       }
 
       const locationIds = new Set(locations.map((location) => location.id));
+
       const obstacles = await manager.getRepository(ServiceLocation).find({
         where: {
           restaurantId,
@@ -369,6 +448,7 @@ export class TableGroupsService {
           deletedAt: IsNull(),
         },
       });
+
       for (const location of locations) {
         const position = finalPositions.get(location.id)!;
         const dimensions = this.toRectangle(location);
@@ -379,6 +459,7 @@ export class TableGroupsService {
           width: dimensions.width,
           height: dimensions.height,
         };
+
         if (
           obstacles.some(
             (obstacle) =>
@@ -399,6 +480,7 @@ export class TableGroupsService {
           location.positionX = position.x;
           location.positionY = position.y;
         });
+
         await manager.getRepository(ServiceLocation).save(locations);
       }
 
@@ -423,18 +505,21 @@ export class TableGroupsService {
   private calculateTableCapacity(locations: ServiceLocation[]): number {
     return locations.reduce<number>((total, location) => {
       const capacity = location.capacity;
+
       if (capacity === null || !Number.isInteger(capacity) || capacity <= 0) {
         throw new ConflictException({
           code: 'INVALID_TABLE_GROUP_STATE',
           message: 'Una mesa del grupo no tiene capacidad válida.',
         });
       }
+
       return total + capacity;
     }, 0);
   }
 
   private assertGroupGeometry(locations: ServiceLocation[]) {
     const rectangles = locations.map((location) => this.toRectangle(location));
+
     const adjacency = new Map<string, string[]>(
       rectangles.map((rectangle) => [rectangle.id, []] as [string, string[]]),
     );
@@ -454,6 +539,7 @@ export class TableGroupsService {
             message: 'Las mesas seleccionadas se superponen.',
           });
         }
+
         if (this.areAdjacent(current, other)) {
           adjacency.get(current.id)?.push(other.id);
           adjacency.get(other.id)?.push(current.id);
@@ -463,14 +549,19 @@ export class TableGroupsService {
 
     const visited = new Set<string>();
     const pending = [rectangles[0].id];
+
     while (pending.length) {
       const id = pending.pop()!;
+
       if (visited.has(id)) continue;
+
       visited.add(id);
+
       for (const adjacentId of adjacency.get(id) ?? []) {
         if (!visited.has(adjacentId)) pending.push(adjacentId);
       }
     }
+
     if (visited.size !== rectangles.length) {
       throw new ConflictException({
         code: 'TABLES_NOT_ADJACENT',
@@ -481,6 +572,7 @@ export class TableGroupsService {
 
   private toRectangle(location: ServiceLocation): TableRectangle {
     const rotated = location.rotation === 90 || location.rotation === 270;
+
     return {
       id: location.id,
       x: location.positionX,
@@ -504,6 +596,7 @@ export class TableGroupsService {
       (left.x + left.width === right.x || right.x + right.width === left.x) &&
       Math.max(left.y, right.y) <
         Math.min(left.y + left.height, right.y + right.height);
+
     const sharesHorizontalEdge =
       (left.y + left.height === right.y || right.y + right.height === left.y) &&
       Math.max(left.x, right.x) <

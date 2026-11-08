@@ -21,6 +21,12 @@ export enum AccountStatus {
   CLOSED = 'CLOSED',
 }
 
+export enum WaiterCallStatus {
+  NONE = 'NONE',
+  PENDING = 'PENDING',
+  ATTENDED = 'ATTENDED',
+}
+
 @Index('IDX_account_restaurant_status', ['restaurantId', 'status'])
 @Index('IDX_account_restaurant_service_type', ['restaurantId', 'serviceType'])
 @Entity('account')
@@ -36,6 +42,12 @@ export class Account {
   serviceType: AccountServiceType;
   @Column({ type: 'enum', enum: AccountStatus, default: AccountStatus.OPEN })
   status: AccountStatus;
+  @Column({
+    type: 'enum',
+    enum: WaiterCallStatus,
+    default: WaiterCallStatus.NONE,
+  })
+  waiterCallStatus: WaiterCallStatus;
   @Column({ type: 'varchar', nullable: true, length: 120 }) customerReference?:
     string | null;
   @Column({ type: 'varchar', nullable: true, length: 254 }) contactName?:
@@ -44,8 +56,11 @@ export class Account {
     string | null;
   @Column({ type: 'varchar', nullable: true, length: 500 }) deliveryAddress?:
     string | null;
-  @Column({ type: 'uuid' }) openedBy: string;
+  @Column({ type: 'uuid', nullable: true }) openedBy?: string | null;
   @Column({ type: 'uuid', nullable: true }) closedBy?: string | null;
+  @Column({ type: 'int', nullable: true }) finalTotalMinor?: number | null;
+  @Column({ type: 'varchar', nullable: true, length: 3 }) finalCurrencyCode?:
+    string | null;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt: Date;
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt: Date;
   @Column({ type: 'timestamptz', nullable: true }) closedAt?: Date | null;

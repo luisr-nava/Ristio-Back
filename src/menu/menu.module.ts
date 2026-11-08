@@ -8,14 +8,23 @@ import { MenuController } from './menu.controller.js';
 import { ProductsController } from './products.controller.js';
 import { MenuService } from './menu.service.js';
 import { CloudinaryService } from '../restaurants/cloudinary.service.js';
+import { GuestSessionsModule } from '../guest-sessions/guest-sessions.module.js';
+import { MenuReadAccessGuard } from './menu-read-access.guard.js';
+import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard.js';
 
 @Module({
   imports: [
     TypeOrmModule.forFeature([Category, Product, ProductDeletion]),
     AuthModule,
+    GuestSessionsModule,
   ],
   controllers: [MenuController, ProductsController],
-  providers: [MenuService, CloudinaryService],
+  providers: [
+    MenuService,
+    CloudinaryService,
+    JwtAuthGuard,
+    MenuReadAccessGuard,
+  ],
   exports: [MenuService],
 })
 export class MenuModule {}

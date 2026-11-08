@@ -8,6 +8,7 @@ import {
   ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
+import type { Request, Response } from 'express';
 import { JwtService } from '@nestjs/jwt';
 import { CreateAuthDto } from './dto/create-auth.dto.js';
 import { UpdateAuthDto } from './dto/update-auth.dto.js';
@@ -28,8 +29,19 @@ import {
   randomInt,
   timingSafeEqual,
 } from 'node:crypto';
-import { DataSource, DeepPartial, MoreThan, Repository } from 'typeorm';
+import {
+  DataSource,
+  DeepPartial,
+  EntityManager,
+  MoreThan,
+  Repository,
+} from 'typeorm';
 import * as bcrypt from 'bcrypt';
+import { Employee } from '../employees/entities/employee.entity.js';
+import {
+  RefreshTokenSession,
+  RefreshTokenSubjectType,
+} from './entities/refresh-token-session.entity.js';
 
 const GOOGLE_PROVIDER = 'google';
 const GOOGLE_ISSUERS = new Set([
@@ -46,6 +58,8 @@ const EMAIL_VERIFICATION_REQUIRED = 'EMAIL_VERIFICATION_REQUIRED';
 const PASSWORD_RESET_TOKEN_TTL_MS = 15 * 60 * 1000;
 const PASSWORD_RESET_COOLDOWN_MS = 60 * 1000;
 const MAX_PASSWORD_RESET_REQUESTS_PER_HOUR = 5;
+const REFRESH_TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const ACCESS_TOKEN_TTL = '1h';
 
 @Injectable()
 export class AuthService {
@@ -60,6 +74,8 @@ export class AuthService {
     private readonly passwordResetTokenRepository: Repository<PasswordResetToken>,
     @InjectRepository(Restaurant)
     private readonly restaurantRepository: Repository<Restaurant>,
+    @InjectRepository(RefreshTokenSession)
+    private readonly refreshTokenSessionRepository: Repository<RefreshTokenSession>,
     private readonly dataSource: DataSource,
     private readonly jwtService: JwtService,
     private readonly emailService: EmailService,
@@ -114,7 +130,7 @@ export class AuthService {
       throw new UnauthorizedException('Usuario desactivado');
     }
 
-    return this.buildAuthenticationResponse(user);
+    return this.createOwnerLoginSession(user);
   }
 
   async login(email: string, password: string) {
@@ -150,7 +166,7 @@ export class AuthService {
       });
     }
 
-    return this.buildAuthenticationResponse(user);
+    return this.createOwnerLoginSession(user);
   }
 
   async forgotPassword(email: string) {
@@ -438,13 +454,339 @@ export class AuthService {
 
   private async buildAuthenticationResponse(user: User) {
     const session = await this.getAuthenticatedSession(user);
-    const accessToken = await this.jwtService.signAsync({ sub: user.id });
+    const accessToken = await this.jwtService.signAsync(
+      { sub: user.id },
+      { expiresIn: ACCESS_TOKEN_TTL },
+    );
 
     return {
       accessToken,
       tokenType: 'Bearer',
       ...session,
     };
+  }
+
+  async createOwnerLoginSession(user: User) {
+    const response = await this.buildAuthenticationResponse(user);
+    const restaurant = await this.restaurantRepository.findOneBy({
+      ownerId: user.id,
+    });
+    const refreshSession = await this.createRefreshTokenSession({
+      subjectType: RefreshTokenSubjectType.OWNER,
+      ownerId: user.id,
+      employeeId: null,
+      restaurantId: restaurant?.id ?? null,
+      employeeTokenVersion: null,
+    });
+
+    return { response, refreshToken: refreshSession.refreshToken };
+  }
+
+  async createStaffLoginSession(employee: Employee, restaurant: Restaurant) {
+    const accessToken = await this.createStaffAccessToken(employee);
+    const refreshSession = await this.createRefreshTokenSession({
+      subjectType: RefreshTokenSubjectType.STAFF,
+      ownerId: null,
+      employeeId: employee.id,
+      restaurantId: restaurant.id,
+      employeeTokenVersion: employee.tokenVersion,
+    });
+
+    return {
+      refreshToken: refreshSession.refreshToken,
+      response: {
+        accessToken,
+        tokenType: 'Bearer',
+        employee: {
+          id: employee.id,
+          firstName: employee.firstName,
+          lastName: employee.lastName,
+          email: employee.email,
+          role: employee.role,
+          isActive: employee.isActive,
+          createdAt: employee.createdAt,
+          updatedAt: employee.updatedAt,
+        },
+        restaurant: {
+          id: restaurant.id,
+          name: restaurant.name,
+          currencyCode: restaurant.currencyCode,
+        },
+      },
+    };
+  }
+
+  async refresh(refreshToken: string) {
+    const refreshedSession = await this.dataSource.transaction(
+      async (manager) => {
+        const now = new Date();
+        const sessionRepository = manager.getRepository(RefreshTokenSession);
+        const session = await sessionRepository.findOne({
+          where: { tokenHash: this.hashRefreshToken(refreshToken) },
+          lock: { mode: 'pessimistic_write' },
+        });
+
+        if (!session) {
+          return null;
+        }
+
+        if (session.revokedAt) {
+          await this.revokeActiveRefreshSessions(manager, session, now);
+          return null;
+        }
+
+        if (session.expiresAt <= now) {
+          session.revokedAt = now;
+          await sessionRepository.save(session);
+          await this.revokeActiveRefreshSessions(manager, session, now);
+          return null;
+        }
+
+        let accessToken: string;
+        let replacement: Pick<
+          RefreshTokenSession,
+          | 'subjectType'
+          | 'ownerId'
+          | 'employeeId'
+          | 'restaurantId'
+          | 'employeeTokenVersion'
+        >;
+
+        if (session.subjectType === RefreshTokenSubjectType.OWNER) {
+          if (!session.ownerId) {
+            session.revokedAt = now;
+            await sessionRepository.save(session);
+            return null;
+          }
+          const owner = await manager.getRepository(User).findOneBy({
+            id: session.ownerId,
+          });
+          if (!owner?.isActive) {
+            await this.revokeActiveRefreshSessions(manager, session, now);
+            return null;
+          }
+
+          const restaurant = await manager.getRepository(Restaurant).findOneBy({
+            ownerId: owner.id,
+          });
+          if (
+            session.restaurantId &&
+            (!restaurant || restaurant.id !== session.restaurantId)
+          ) {
+            await this.revokeActiveRefreshSessions(manager, session, now);
+            return null;
+          }
+
+          accessToken = await this.jwtService.signAsync(
+            { sub: owner.id },
+            { expiresIn: ACCESS_TOKEN_TTL },
+          );
+          replacement = {
+            subjectType: RefreshTokenSubjectType.OWNER,
+            ownerId: owner.id,
+            employeeId: null,
+            restaurantId: restaurant?.id ?? null,
+            employeeTokenVersion: null,
+          };
+        } else if (session.subjectType === RefreshTokenSubjectType.STAFF) {
+          if (!session.employeeId || !session.restaurantId) {
+            session.revokedAt = now;
+            await sessionRepository.save(session);
+            return null;
+          }
+          const employee = await manager.getRepository(Employee).findOne({
+            where: {
+              id: session.employeeId,
+              restaurantId: session.restaurantId,
+            },
+            lock: { mode: 'pessimistic_read' },
+          });
+          const restaurant = await manager.getRepository(Restaurant).findOneBy({
+            id: session.restaurantId,
+          });
+          if (
+            !employee ||
+            !restaurant ||
+            employee.deletedAt ||
+            !employee.isActive ||
+            employee.tokenVersion !== session.employeeTokenVersion
+          ) {
+            await this.revokeActiveRefreshSessions(manager, session, now);
+            return null;
+          }
+
+          accessToken = await this.createStaffAccessToken(employee);
+          replacement = {
+            subjectType: RefreshTokenSubjectType.STAFF,
+            ownerId: null,
+            employeeId: employee.id,
+            restaurantId: restaurant.id,
+            employeeTokenVersion: employee.tokenVersion,
+          };
+        } else {
+          session.revokedAt = now;
+          await sessionRepository.save(session);
+          return null;
+        }
+
+        const next = await this.createRefreshTokenSession(replacement, manager);
+        session.revokedAt = now;
+        session.replacedBySessionId = next.sessionId;
+        await sessionRepository.save(session);
+
+        return {
+          accessToken,
+          tokenType: 'Bearer',
+          refreshToken: next.refreshToken,
+        };
+      },
+    );
+
+    if (!refreshedSession) this.throwInvalidRefreshSession();
+    return refreshedSession;
+  }
+
+  async logout(refreshToken: string | undefined) {
+    if (!refreshToken) return;
+    await this.dataSource.transaction(async (manager) => {
+      const session = await manager.getRepository(RefreshTokenSession).findOne({
+        where: { tokenHash: this.hashRefreshToken(refreshToken) },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (session && !session.revokedAt) {
+        session.revokedAt = new Date();
+        await manager.getRepository(RefreshTokenSession).save(session);
+      }
+    });
+  }
+
+  setRefreshCookie(response: Response, refreshToken: string) {
+    response.cookie(
+      'ristio_refresh_token',
+      refreshToken,
+      this.refreshCookieOptions(),
+    );
+  }
+
+  clearRefreshCookie(response: Response) {
+    response.clearCookie(
+      'ristio_refresh_token',
+      this.refreshCookieOptions(false),
+    );
+  }
+
+  assertTrustedRefreshOrigin(request: Request) {
+    const origin = request.headers.origin;
+    if (origin && origin !== envs.frontendUrl) {
+      throw new ForbiddenException({
+        code: 'CSRF_ORIGIN_INVALID',
+        message: 'El origen de la solicitud no está autorizado.',
+      });
+    }
+  }
+
+  private refreshCookieOptions(includeMaxAge = true) {
+    return {
+      httpOnly: true,
+      secure: envs.nodeEnv === 'production',
+      sameSite:
+        envs.nodeEnv === 'production' ? ('none' as const) : ('lax' as const),
+      path: '/api/v1/auth',
+      ...(includeMaxAge ? { maxAge: REFRESH_TOKEN_TTL_MS } : {}),
+    };
+  }
+
+  private async createRefreshTokenSession(
+    values: Pick<
+      RefreshTokenSession,
+      | 'subjectType'
+      | 'ownerId'
+      | 'employeeId'
+      | 'restaurantId'
+      | 'employeeTokenVersion'
+    >,
+    manager?: EntityManager,
+  ) {
+    const repository = manager
+      ? manager.getRepository(RefreshTokenSession)
+      : this.refreshTokenSessionRepository;
+    const now = new Date();
+
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const refreshToken = randomBytes(48).toString('base64url');
+      try {
+        const session = await repository.save(
+          repository.create({
+            ...values,
+            tokenHash: this.hashRefreshToken(refreshToken),
+            expiresAt: new Date(now.getTime() + REFRESH_TOKEN_TTL_MS),
+            revokedAt: null,
+            replacedBySessionId: null,
+          }),
+        );
+        return { sessionId: session.id, refreshToken };
+      } catch (error) {
+        if (!this.isUniqueViolation(error) || attempt === 2) throw error;
+      }
+    }
+
+    throw new InternalServerErrorException('No se pudo crear la sesión.');
+  }
+
+  private async revokeActiveRefreshSessions(
+    manager: EntityManager,
+    session: RefreshTokenSession,
+    now: Date,
+  ) {
+    const query = manager
+      .getRepository(RefreshTokenSession)
+      .createQueryBuilder()
+      .update(RefreshTokenSession)
+      .set({ revokedAt: now })
+      .where('"subjectType" = :subjectType', {
+        subjectType: session.subjectType,
+      })
+      .andWhere('"revokedAt" IS NULL');
+
+    if (
+      session.subjectType === RefreshTokenSubjectType.OWNER &&
+      session.ownerId
+    ) {
+      query.andWhere('"ownerId" = :ownerId', { ownerId: session.ownerId });
+    } else if (
+      session.subjectType === RefreshTokenSubjectType.STAFF &&
+      session.employeeId
+    ) {
+      query.andWhere('"employeeId" = :employeeId', {
+        employeeId: session.employeeId,
+      });
+    }
+
+    await query.execute();
+  }
+
+  private async createStaffAccessToken(employee: Employee) {
+    return this.jwtService.signAsync(
+      {
+        sub: employee.id,
+        restaurantId: employee.restaurantId,
+        type: 'staff',
+        tokenVersion: employee.tokenVersion,
+        role: employee.role,
+      },
+      { expiresIn: ACCESS_TOKEN_TTL },
+    );
+  }
+
+  private hashRefreshToken(token: string) {
+    return createHash('sha256').update(token).digest('hex');
+  }
+
+  private throwInvalidRefreshSession(): never {
+    throw new UnauthorizedException({
+      code: 'REFRESH_SESSION_INVALID',
+      message: 'La sesión de renovación no es válida o venció.',
+    });
   }
 
   private buildOnboardingState(user: User, restaurant: Restaurant | null) {

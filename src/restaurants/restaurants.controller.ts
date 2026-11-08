@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Get,
   Patch,
   Post,
   Req,
@@ -42,6 +43,15 @@ export class RestaurantsController {
       request.user.id,
       createRestaurantDto,
       image,
+    );
+  }
+
+  @Get('me')
+  @UseGuards(JwtAuthGuard, OnboardingCompletedGuard, RestaurantOwnerGuard)
+  getMine(@Req() request: { user: User; restaurant?: Restaurant }) {
+    return this.restaurantsService.getForOwner(
+      request.user.id,
+      request.restaurant,
     );
   }
 

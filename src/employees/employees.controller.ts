@@ -9,8 +9,11 @@ import {
   Post,
   Query,
   Req,
+  Res,
   UseGuards,
 } from '@nestjs/common';
+import type { Response } from 'express';
+import { AuthService } from '../auth/auth.service.js';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard.js';
 import { OnboardingCompletedGuard } from '../auth/guards/onboarding-completed.guard.js';
 import { RestaurantOwnerGuard } from '../auth/guards/restaurant-owner.guard.js';
@@ -24,16 +27,30 @@ import {
 } from './dto/employee.dto.js';
 import { EmployeesService } from './employees.service.js';
 import { StaffJwtGuard } from './guards/staff-jwt.guard.js';
+
 @Controller('employees')
 export class EmployeesController {
-  constructor(private s: EmployeesService) {}
-  @Post('auth/login') login(@Body() d: EmployeeLoginDto) {
-    return this.s.login(d);
+  constructor(
+    private s: EmployeesService,
+    private authService: AuthService,
+  ) {}
+
+  @Post('auth/login')
+  async login(
+    @Body() d: EmployeeLoginDto,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    const session = await this.s.login(d);
+    this.authService.setRefreshCookie(response, session.refreshToken);
+
+    return session.response;
   }
+
   @Get('auth/me')
   @UseGuards(StaffJwtGuard)
   me(@Req() r: any) {
     const { employee, restaurant } = r.staff;
+
     return {
       employee: {
         id: employee.id,
@@ -46,16 +63,25 @@ export class EmployeesController {
       restaurant: { id: restaurant.id, name: restaurant.name },
     };
   }
+
   @UseGuards(JwtAuthGuard, OnboardingCompletedGuard, RestaurantOwnerGuard)
   @Post()
   create(@Req() r: any, @Body() d: CreateEmployeeDto) {
     return this.s.create(r.restaurant.id, d);
   }
+
   @UseGuards(JwtAuthGuard, OnboardingCompletedGuard, RestaurantOwnerGuard)
   @Get()
   list(@Req() r: any, @Query() q: ListEmployeesDto) {
     return this.s.list(r.restaurant.id, q);
   }
+
+  @UseGuards(JwtAuthGuard, OnboardingCompletedGuard, RestaurantOwnerGuard)
+  @Get('metrics')
+  metrics(@Req() r: any) {
+    return this.s.getEmployeeMetrics(r.restaurant.id);
+  }
+
   @UseGuards(JwtAuthGuard, OnboardingCompletedGuard, RestaurantOwnerGuard)
   @Get(':id')
   one(
@@ -64,6 +90,7 @@ export class EmployeesController {
   ) {
     return this.s.one(r.restaurant.id, id);
   }
+
   @UseGuards(JwtAuthGuard, OnboardingCompletedGuard, RestaurantOwnerGuard)
   @Patch(':id')
   update(
@@ -73,6 +100,7 @@ export class EmployeesController {
   ) {
     return this.s.update(r.restaurant.id, id, d);
   }
+
   @UseGuards(JwtAuthGuard, OnboardingCompletedGuard, RestaurantOwnerGuard)
   @Patch(':id/status')
   status(
@@ -82,6 +110,7 @@ export class EmployeesController {
   ) {
     return this.s.status(r.restaurant.id, id, d);
   }
+
   @UseGuards(JwtAuthGuard, OnboardingCompletedGuard, RestaurantOwnerGuard)
   @Patch(':id/password')
   pass(
@@ -91,6 +120,7 @@ export class EmployeesController {
   ) {
     return this.s.password(r.restaurant.id, id, d);
   }
+
   @UseGuards(JwtAuthGuard, OnboardingCompletedGuard, RestaurantOwnerGuard)
   @Delete(':id')
   del(

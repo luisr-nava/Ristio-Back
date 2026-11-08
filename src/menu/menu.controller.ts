@@ -12,9 +12,6 @@ import {
   Req,
   UseGuards,
 } from '@nestjs/common';
-import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard.js';
-import { OnboardingCompletedGuard } from '../auth/guards/onboarding-completed.guard.js';
-import { RestaurantOwnerGuard } from '../auth/guards/restaurant-owner.guard.js';
 import { User } from '../auth/entities/user.entity.js';
 import { Restaurant } from '../restaurants/entities/restaurant.entity.js';
 import { CreateCategoryDto } from './dto/create-category.dto.js';
@@ -22,17 +19,26 @@ import { ListCategoriesDto } from './dto/list-categories.dto.js';
 import { UpdateCategoryOrderDto } from './dto/update-category-order.dto.js';
 import { UpdateCategoryDto } from './dto/update-category.dto.js';
 import { MenuService } from './menu.service.js';
+import { MenuReadAccessGuard } from './menu-read-access.guard.js';
 
-type RestaurantRequest = { user: User; restaurant?: Restaurant };
+type RestaurantRequest = {
+  user?: User;
+  restaurant?: Restaurant;
+  menuGuest?: boolean;
+};
 
 @Controller('menu/categories')
-@UseGuards(JwtAuthGuard, OnboardingCompletedGuard, RestaurantOwnerGuard)
+@UseGuards(MenuReadAccessGuard)
 export class MenuController {
   constructor(private readonly menuService: MenuService) {}
 
   @Get()
   list(@Req() request: RestaurantRequest, @Query() query: ListCategoriesDto) {
-    return this.menuService.listCategories(request.restaurant!.id, query);
+    return this.menuService.listCategories(
+      request.restaurant!.id,
+      query,
+      request.menuGuest === true,
+    );
   }
 
   @Post()
@@ -65,7 +71,7 @@ export class MenuController {
     return this.menuService.archiveCategory(
       request.restaurant!.id,
       id,
-      request.user.id,
+      request.user!.id,
     );
   }
 

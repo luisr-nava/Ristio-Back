@@ -7,8 +7,10 @@ import {
   Param,
   Delete,
   Req,
+  Res,
   UseGuards,
 } from '@nestjs/common';
+import type { Request, Response } from 'express';
 import { AuthService } from './auth.service.js';
 import { UpdateAuthDto } from './dto/update-auth.dto.js';
 import { CreateUserDto } from './dto/create-user.dto.js';
@@ -31,8 +33,15 @@ export class AuthController {
   }
 
   @Post('google')
-  authenticateWithGoogle(@Body() googleAuthDto: GoogleAuthDto) {
-    return this.authService.authenticateWithGoogle(googleAuthDto.idToken);
+  async authenticateWithGoogle(
+    @Body() googleAuthDto: GoogleAuthDto,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    const session = await this.authService.authenticateWithGoogle(
+      googleAuthDto.idToken,
+    );
+    this.authService.setRefreshCookie(response, session.refreshToken);
+    return session.response;
   }
 
   @Get('me')
@@ -42,8 +51,40 @@ export class AuthController {
   }
 
   @Post('login')
-  login(@Body() loginDto: LoginDto) {
-    return this.authService.login(loginDto.email, loginDto.password);
+  async login(
+    @Body() loginDto: LoginDto,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    const session = await this.authService.login(
+      loginDto.email,
+      loginDto.password,
+    );
+    this.authService.setRefreshCookie(response, session.refreshToken);
+    return session.response;
+  }
+
+  @Post('refresh')
+  async refresh(
+    @Req() request: Request & { cookies?: Record<string, string | undefined> },
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    this.authService.assertTrustedRefreshOrigin(request);
+    const session = await this.authService.refresh(
+      request.cookies?.ristio_refresh_token ?? '',
+    );
+    this.authService.setRefreshCookie(response, session.refreshToken);
+    return { accessToken: session.accessToken, tokenType: session.tokenType };
+  }
+
+  @Post('logout')
+  async logout(
+    @Req() request: Request & { cookies?: Record<string, string | undefined> },
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    this.authService.assertTrustedRefreshOrigin(request);
+    await this.authService.logout(request.cookies?.ristio_refresh_token);
+    this.authService.clearRefreshCookie(response);
+    return { loggedOut: true };
   }
 
   @Post('forgot-password')

@@ -10,6 +10,22 @@ import {
 } from 'typeorm';
 import { User } from '../../auth/entities/user.entity.js';
 
+export const OPENING_HOUR_DAYS = [
+  'MONDAY',
+  'TUESDAY',
+  'WEDNESDAY',
+  'THURSDAY',
+  'FRIDAY',
+  'SATURDAY',
+  'SUNDAY',
+] as const;
+
+export type OpeningHourDay = (typeof OPENING_HOUR_DAYS)[number];
+export type OpeningHours = Array<{
+  day: OpeningHourDay;
+  periods: Array<{ start: string; end: string }>;
+}>;
+
 @Index(['ownerId'], { unique: true })
 @Entity('restaurant')
 export class Restaurant {
@@ -27,6 +43,9 @@ export class Restaurant {
 
   @Column()
   timezone: string;
+
+  @Column({ type: 'jsonb', default: () => "'[]'::jsonb" })
+  openingHours: OpeningHours;
 
   @Column({ type: 'varchar', nullable: true, length: 500 })
   address?: string | null;

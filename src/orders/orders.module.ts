@@ -9,6 +9,10 @@ import { OrdersController } from './orders.controller.js';
 import { OrdersService } from './orders.service.js';
 import { User } from '../auth/entities/user.entity.js';
 import { Restaurant } from '../restaurants/entities/restaurant.entity.js';
+import { Employee } from '../employees/entities/employee.entity.js';
+import { JwtModule } from '@nestjs/jwt';
+import { envs } from '../config/envs.js';
+import { OrdersAccessGuard } from './orders-access.guard.js';
 @Module({
   imports: [
     TypeOrmModule.forFeature([
@@ -18,9 +22,12 @@ import { Restaurant } from '../restaurants/entities/restaurant.entity.js';
       OrderItem,
       User,
       Restaurant,
+      Employee,
     ]),
+    JwtModule.register({ secret: envs.jwtSecret }),
   ],
   controllers: [AccountsController, OrdersController],
-  providers: [OrdersService],
+  providers: [OrdersService, OrdersAccessGuard],
+  exports: [OrdersService],
 })
 export class OrdersModule {}

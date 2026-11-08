@@ -14,9 +14,6 @@ import {
   ParseUUIDPipe,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
-import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard.js';
-import { OnboardingCompletedGuard } from '../auth/guards/onboarding-completed.guard.js';
-import { RestaurantOwnerGuard } from '../auth/guards/restaurant-owner.guard.js';
 import { Restaurant } from '../restaurants/entities/restaurant.entity.js';
 import { User } from '../auth/entities/user.entity.js';
 import { CreateProductDto } from './dto/create-product.dto.js';
@@ -24,16 +21,25 @@ import { ListProductsDto } from './dto/list-products.dto.js';
 import { UpdateProductDto } from './dto/update-product.dto.js';
 import { PermanentDeleteProductDto } from './dto/permanent-delete-product.dto.js';
 import { MenuService } from './menu.service.js';
-type RestaurantRequest = { user: User; restaurant?: Restaurant };
+import { MenuReadAccessGuard } from './menu-read-access.guard.js';
+type RestaurantRequest = {
+  user?: User;
+  restaurant?: Restaurant;
+  menuGuest?: boolean;
+};
 @Controller('menu/products')
-@UseGuards(JwtAuthGuard, OnboardingCompletedGuard, RestaurantOwnerGuard)
+@UseGuards(MenuReadAccessGuard)
 export class ProductsController {
   constructor(private readonly menuService: MenuService) {}
   @Get() list(
     @Req() request: RestaurantRequest,
     @Query() query: ListProductsDto,
   ) {
-    return this.menuService.listProducts(request.restaurant!.id, query);
+    return this.menuService.listProducts(
+      request.restaurant!.id,
+      query,
+      request.menuGuest === true,
+    );
   }
   @Post()
   @UseInterceptors(
@@ -74,7 +80,7 @@ export class ProductsController {
     return this.menuService.archiveProduct(
       request.restaurant!.id,
       id,
-      request.user.id,
+      request.user!.id,
     );
   }
   @Post(':id/restore') restore(
@@ -91,7 +97,7 @@ export class ProductsController {
     return this.menuService.permanentlyDeleteProduct(
       request.restaurant!.id,
       id,
-      request.user.id,
+      request.user!.id,
       dto.confirm,
     );
   }

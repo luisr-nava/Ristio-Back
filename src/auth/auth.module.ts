@@ -15,6 +15,8 @@ import { OnboardingCompletedGuard } from './guards/onboarding-completed.guard.js
 import { RestaurantOwnerGuard } from './guards/restaurant-owner.guard.js';
 import { JwtStrategy } from './strategies/jwt.strategies.js';
 import { Restaurant } from '../restaurants/entities/restaurant.entity.js';
+import { Employee } from '../employees/entities/employee.entity.js';
+import { RefreshTokenSession } from './entities/refresh-token-session.entity.js';
 
 @Module({
   imports: [
@@ -24,6 +26,8 @@ import { Restaurant } from '../restaurants/entities/restaurant.entity.js';
       EmailVerificationToken,
       PasswordResetToken,
       Restaurant,
+      Employee,
+      RefreshTokenSession,
     ]),
     EmailModule,
     PassportModule.register({ defaultStrategy: 'jwt' }),

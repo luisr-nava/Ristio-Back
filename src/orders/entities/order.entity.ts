@@ -38,7 +38,7 @@ export class Order {
   kitchenStatus: OrderKitchenStatus;
   @Column({ type: 'varchar', nullable: true, length: 1000 }) notes?:
     string | null;
-  @Column({ type: 'uuid' }) createdBy: string;
+  @Column({ type: 'uuid', nullable: true }) createdBy?: string | null;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt: Date;
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt: Date;
 }

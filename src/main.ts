@@ -2,6 +2,7 @@ import { NestFactory } from '@nestjs/core';
 import { AppModule } from './app.module.js';
 import { Logger, ValidationPipe } from '@nestjs/common';
 import * as bodyParser from 'body-parser';
+import cookieParser from 'cookie-parser';
 import { envs } from './config/envs.js';
 async function bootstrap() {
   const logger = new Logger('Ristio - Running');
@@ -14,9 +15,11 @@ async function bootstrap() {
 
   app.use(bodyParser.json());
   app.use(bodyParser.urlencoded({ extended: true }));
+  app.use(cookieParser());
   const allowedOrigins = [
     envs.frontendUrl || 'http://localhost:3000',
     'http://localhost:3001',
+    'http://localhost:300',
     'http://localhost:5173', // Vite default
   ].filter((origin): origin is string => origin !== undefined);
 

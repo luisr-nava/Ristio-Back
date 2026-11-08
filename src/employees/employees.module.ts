@@ -14,7 +14,7 @@ import { StaffRolesGuard } from './guards/staff-roles.guard.js';
     AuthModule,
     JwtModule.register({
       secret: envs.jwtSecret,
-      signOptions: { expiresIn: '1h' },
+      signOptions: { expiresIn: '30m' },
     }),
   ],
   controllers: [EmployeesController],

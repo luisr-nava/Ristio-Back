@@ -72,8 +72,14 @@ export class MenuService {
       .execute();
   }
 
-  async listCategories(restaurantId: string, query: ListCategoriesDto) {
-    await this.withLockedRestaurant(restaurantId, async () => undefined);
+  async listCategories(
+    restaurantId: string,
+    query: ListCategoriesDto,
+    publicRead = false,
+  ) {
+    if (!publicRead) {
+      await this.withLockedRestaurant(restaurantId, async () => undefined);
+    }
 
     const page = query.page ?? 1;
     const limit = query.limit ?? 20;
@@ -82,7 +88,7 @@ export class MenuService {
     const [categories, total] = await this.categoryRepository
       .createQueryBuilder('category')
       .where('category."restaurantId" = :restaurantId', { restaurantId })
-      .andWhere(this.statusCondition(query.status))
+      .andWhere(this.statusCondition(publicRead ? 'active' : query.status))
       .orderBy(CATEGORY_SORT_COLUMNS[sortBy], order)
       .addOrderBy('category."id"', 'ASC')
       .skip((page - 1) * limit)
@@ -91,7 +97,11 @@ export class MenuService {
     const totalPages = Math.ceil(total / limit);
 
     return {
-      data: categories.map((category) => this.toResponse(category)),
+      data: categories.map((category) =>
+        publicRead
+          ? this.toGuestCategoryResponse(category)
+          : this.toResponse(category),
+      ),
       meta: {
         page,
         limit,
@@ -267,7 +277,11 @@ export class MenuService {
     }
   }
 
-  async listProducts(restaurantId: string, query: ListProductsDto) {
+  async listProducts(
+    restaurantId: string,
+    query: ListProductsDto,
+    publicRead = false,
+  ) {
     const page = query.page ?? 1,
       limit = query.limit ?? 20;
     const columns = {
@@ -280,9 +294,18 @@ export class MenuService {
       .leftJoinAndSelect('product.category', 'category')
       .leftJoinAndSelect('product.restaurant', 'restaurant')
       .where('product.restaurantId = :restaurantId', { restaurantId });
-    if (query.status === 'archived')
+
+    if (publicRead || query.availableOnly === true) {
+      qb.andWhere('product.deletedAt IS NULL')
+        .andWhere('product.isAvailable = true')
+        .andWhere('category.id IS NOT NULL')
+        .andWhere('category.deletedAt IS NULL');
+    } else if (query.status === 'archived') {
       qb.andWhere('product.deletedAt IS NOT NULL');
-    else if (query.status !== 'all') qb.andWhere('product.deletedAt IS NULL');
+    } else if (query.status !== 'all') {
+      qb.andWhere('product.deletedAt IS NULL');
+    }
+
     if (query.categoryId)
       qb.andWhere('product.categoryId = :categoryId', {
         categoryId: query.categoryId,
@@ -302,8 +325,18 @@ export class MenuService {
       .getManyAndCount();
     const totalPages = Math.ceil(total / limit);
     return {
-      data: products.map((p) =>
-        this.toProductResponse(p, p.restaurant, p.category),
+      data: products.map((product) =>
+        publicRead
+          ? this.toGuestProductResponse(
+              product,
+              product.restaurant,
+              product.category,
+            )
+          : this.toProductResponse(
+              product,
+              product.restaurant,
+              product.category,
+            ),
       ),
       meta: {
         page,
@@ -354,7 +387,7 @@ export class MenuService {
             lock: { mode: 'pessimistic_write' },
           });
           if (!category || category.deletedAt) this.throwCategoryNotFound();
-          product!.categoryId = dto.categoryId;
+          product!.categoryId = category.id;
         }
         const old =
           uploaded || dto.removeImage ? (product!.imagePublicId ?? null) : null;
@@ -707,6 +740,26 @@ export class MenuService {
       updatedAt: product.updatedAt,
     };
   }
+
+  private toGuestProductResponse(
+    product: Product,
+    restaurant: Restaurant,
+    category: Category,
+  ) {
+    return {
+      id: product.id,
+      name: product.name,
+      description: product.description ?? null,
+      priceMinor: product.priceMinor,
+      currency: restaurant.currencyCode,
+      image: product.imageUrl ?? null,
+      category: {
+        id: category.id,
+        name: category.name,
+      },
+    };
+  }
+
   private throwProductNotFound(): never {
     throw new NotFoundException({
       code: 'PRODUCT_NOT_FOUND',
@@ -733,6 +786,14 @@ export class MenuService {
       sortOrder: category.sortOrder,
       createdAt: category.createdAt,
       updatedAt: category.updatedAt,
+    };
+  }
+
+  private toGuestCategoryResponse(category: Category) {
+    return {
+      id: category.id,
+      name: category.name,
+      sortOrder: category.sortOrder,
     };
   }
 

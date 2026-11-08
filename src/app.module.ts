@@ -10,6 +10,9 @@ import { FloorsModule } from './floors/floors.module.js';
 import { ServiceLocationsModule } from './service-locations/service-locations.module.js';
 import { TableGroupsModule } from './table-groups/table-groups.module.js';
 import { OrdersModule } from './orders/orders.module.js';
+import { GuestSessionsModule } from './guest-sessions/guest-sessions.module.js';
+import { ReservationsModule } from './reservations/reservations.module.js';
+import { ReportsModule } from './reports/reports.module.js';
 import { typeORMConfig } from './config/typeorm.config.js';
 
 @Module({
@@ -27,6 +30,9 @@ import { typeORMConfig } from './config/typeorm.config.js';
     ServiceLocationsModule,
     TableGroupsModule,
     OrdersModule,
+    GuestSessionsModule,
+    ReservationsModule,
+    ReportsModule,
     RestaurantsModule,
   ],
   // controllers: [AppController],

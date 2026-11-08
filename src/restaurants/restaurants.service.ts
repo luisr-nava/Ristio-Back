@@ -12,13 +12,19 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, Repository } from 'typeorm';
 import { AuthService } from '../auth/auth.service.js';
 import { User } from '../auth/entities/user.entity.js';
+import { Account } from '../orders/entities/account.entity.js';
+import { Order } from '../orders/entities/order.entity.js';
 import { CreateRestaurantDto } from './dto/create-restaurant.dto.js';
 import { UpdateRestaurantDto } from './dto/update-restaurant.dto.js';
 import {
   CloudinaryService,
   UploadedRestaurantImage,
 } from './cloudinary.service.js';
-import { Restaurant } from './entities/restaurant.entity.js';
+import {
+  OPENING_HOUR_DAYS,
+  OpeningHours,
+  Restaurant,
+} from './entities/restaurant.entity.js';
 import { MenuService } from '../menu/menu.service.js';
 
 @Injectable()
@@ -122,6 +128,18 @@ export class RestaurantsService {
     };
   }
 
+  async getForOwner(ownerId: string, existingRestaurant?: Restaurant) {
+    const restaurant =
+      existingRestaurant ?? (await this.getOwnedCompletedRestaurant(ownerId));
+    if (restaurant.ownerId !== ownerId) {
+      throw new ForbiddenException({
+        code: 'RESTAURANT_ACCESS_DENIED',
+        message: 'No tenés autorización para consultar este restaurante.',
+      });
+    }
+    return { restaurant: this.toResponse(restaurant) };
+  }
+
   async updateForOwner(
     ownerId: string,
     dto: UpdateRestaurantDto,
@@ -171,6 +189,31 @@ export class RestaurantsService {
         }
         if (!owner.isVerify) {
           this.throwOnboardingNotCompleted();
+        }
+
+        if (
+          dto.currency !== undefined &&
+          dto.currency !== ownedRestaurant.currencyCode &&
+          ((await manager
+            .getRepository(Order)
+            .createQueryBuilder('order')
+            .where('order.restaurantId = :restaurantId', {
+              restaurantId: ownedRestaurant.id,
+            })
+            .getExists()) ||
+            (await manager
+              .getRepository(Account)
+              .createQueryBuilder('account')
+              .where('account.restaurantId = :restaurantId', {
+                restaurantId: ownedRestaurant.id,
+              })
+              .getExists()))
+        ) {
+          throw new ConflictException({
+            code: 'RESTAURANT_CURRENCY_CHANGE_BLOCKED',
+            message:
+              'No podés cambiar la moneda mientras existan operaciones históricas.',
+          });
         }
 
         const changes = this.buildUpdatePayload(dto);
@@ -287,6 +330,9 @@ export class RestaurantsService {
     if (this.hasField(dto, 'timezone') && dto.timezone) {
       this.validateTimezone(dto.timezone);
     }
+    if (this.hasField(dto, 'openingHours')) {
+      this.validateOpeningHours(dto.openingHours);
+    }
   }
 
   private assertRequiredFieldWasNotCleared(
@@ -318,6 +364,9 @@ export class RestaurantsService {
     }
     if (this.hasField(dto, 'timezone')) {
       changes.timezone = dto.timezone;
+    }
+    if (this.hasField(dto, 'openingHours')) {
+      changes.openingHours = dto.openingHours as OpeningHours;
     }
 
     for (const field of [
@@ -372,6 +421,104 @@ export class RestaurantsService {
     }
   }
 
+  private validateOpeningHours(value: unknown): asserts value is OpeningHours {
+    if (!Array.isArray(value) || value.length !== OPENING_HOUR_DAYS.length) {
+      throw new BadRequestException({
+        code: 'INVALID_OPENING_HOURS',
+        message: 'Debés configurar exactamente los siete días de la semana.',
+      });
+    }
+    const dayIndex = new Map(
+      OPENING_HOUR_DAYS.map((day, index) => [day, index]),
+    );
+    const seenDays = new Set<string>();
+    const intervals: Array<{ start: number; end: number }> = [];
+    for (const entry of value) {
+      if (
+        !entry ||
+        typeof entry !== 'object' ||
+        !('day' in entry) ||
+        !('periods' in entry) ||
+        typeof entry.day !== 'string' ||
+        !dayIndex.has(entry.day as (typeof OPENING_HOUR_DAYS)[number]) ||
+        seenDays.has(entry.day) ||
+        !Array.isArray(entry.periods)
+      ) {
+        throw new BadRequestException({
+          code: 'INVALID_OPENING_HOURS',
+          message: 'Los días y franjas horarias no son válidos.',
+        });
+      }
+      seenDays.add(entry.day);
+      const index = dayIndex.get(
+        entry.day as (typeof OPENING_HOUR_DAYS)[number],
+      )!;
+      for (const period of entry.periods) {
+        if (
+          !period ||
+          typeof period !== 'object' ||
+          !('start' in period) ||
+          !('end' in period) ||
+          typeof period.start !== 'string' ||
+          typeof period.end !== 'string' ||
+          !/^([01]\d|2[0-3]):[0-5]\d$/.test(period.start) ||
+          !/^([01]\d|2[0-3]):[0-5]\d$/.test(period.end)
+        ) {
+          throw new BadRequestException({
+            code: 'INVALID_OPENING_HOURS',
+            message: 'Las franjas deben usar el formato HH:mm.',
+          });
+        }
+        const startMinutes = this.timeToMinutes(period.start);
+        const endMinutes = this.timeToMinutes(period.end);
+        if (startMinutes === endMinutes) {
+          throw new BadRequestException({
+            code: 'INVALID_OPENING_HOURS',
+            message: 'Una franja horaria debe tener una duración positiva.',
+          });
+        }
+        intervals.push({
+          start: index * 1440 + startMinutes,
+          end:
+            index * 1440 + endMinutes + (endMinutes < startMinutes ? 1440 : 0),
+        });
+      }
+    }
+    if (seenDays.size !== OPENING_HOUR_DAYS.length) {
+      throw new BadRequestException({
+        code: 'INVALID_OPENING_HOURS',
+        message: 'Debés incluir cada día de la semana una sola vez.',
+      });
+    }
+    const weekMinutes = 7 * 1440;
+    for (let index = 0; index < intervals.length; index += 1) {
+      for (
+        let otherIndex = index + 1;
+        otherIndex < intervals.length;
+        otherIndex += 1
+      ) {
+        const current = intervals[index];
+        const other = intervals[otherIndex];
+        for (const offset of [-weekMinutes, 0, weekMinutes]) {
+          if (
+            current.start < other.end + offset &&
+            other.start + offset < current.end
+          ) {
+            throw new BadRequestException({
+              code: 'OPENING_HOURS_OVERLAP',
+              message: 'Las franjas horarias no pueden superponerse.',
+            });
+          }
+        }
+      }
+    }
+  }
+
+  private timeToMinutes(value: string) {
+    const [hour, minute] = value.split(':').map(Number);
+    return hour * 60 + minute;
+  }
+
   private isAllowedImageContent(buffer: Buffer): boolean {
     const isJpeg =
       buffer.length >= 3 &&
@@ -422,6 +569,7 @@ export class RestaurantsService {
       countryCode: restaurant.countryCode,
       currencyCode: restaurant.currencyCode,
       timezone: restaurant.timezone,
+      openingHours: restaurant.openingHours ?? [],
       address: restaurant.address ?? null,
       phone: restaurant.phone ?? null,
       businessEmail: restaurant.businessEmail ?? null,
