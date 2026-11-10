@@ -1,8 +1,18 @@
-import { ArrayMinSize, ArrayUnique, IsArray, IsUUID } from 'class-validator';
+import {
+  ArrayMinSize,
+  ArrayUnique,
+  IsArray,
+  IsOptional,
+  IsUUID,
+} from 'class-validator';
 
 export class CreateTableGroupDto {
   @IsUUID('4')
   floorId: string;
+
+  @IsOptional()
+  @IsUUID('4')
+  primaryLocationId?: string;
 
   @IsArray()
   @ArrayMinSize(2)

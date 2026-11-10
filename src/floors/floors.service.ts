@@ -4,14 +4,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import {
-  DataSource,
-  EntityManager,
-  In,
-  IsNull,
-  MoreThan,
-  Repository,
-} from 'typeorm';
+import { DataSource, EntityManager, In, IsNull, Repository } from 'typeorm';
 import { Restaurant } from '../restaurants/entities/restaurant.entity.js';
 import { BarSeat } from '../service-locations/entities/bar-seat.entity.js';
 import {
@@ -31,6 +24,7 @@ import {
   Reservation,
   ReservationStatus,
 } from '../reservations/entities/reservation.entity.js';
+import { ReservationLocation } from '../reservations/entities/reservation-location.entity.js';
 import {
   CreateFloorDto,
   ListFloorsDto,
@@ -401,27 +395,36 @@ export class FloorsService {
       .filter((location) => location.type === ServiceLocationType.TABLE)
       .map((location) => location.id);
 
-    const upcomingReservations = tableIds.length
-      ? await this.ds.getRepository(Reservation).find({
-          where: {
+    const upcomingReservationLocations = tableIds.length
+      ? await this.ds
+          .getRepository(ReservationLocation)
+          .createQueryBuilder('reservationLocation')
+          .innerJoinAndSelect('reservationLocation.reservation', 'reservation')
+          .where('reservationLocation.serviceLocationId IN (:...tableIds)', {
+            tableIds,
+          })
+          .andWhere('reservation.restaurantId = :restaurantId', {
             restaurantId,
-            serviceLocationId: In(tableIds),
+          })
+          .andWhere('reservation.status = :status', {
             status: ReservationStatus.CONFIRMED,
-            deletedAt: IsNull(),
-            endAt: MoreThan(new Date()),
-          },
-          order: { startAt: 'ASC', id: 'ASC' },
-        })
+          })
+          .andWhere('reservation.deletedAt IS NULL')
+          .andWhere('reservation.endAt > :now', { now: new Date() })
+          .orderBy('reservation.startAt', 'ASC')
+          .addOrderBy('reservation.id', 'ASC')
+          .getMany()
       : [];
 
     const upcomingReservationsByTable = new Map<string, Reservation[]>();
 
-    for (const reservation of upcomingReservations) {
+    for (const assignment of upcomingReservationLocations) {
+      const reservation = assignment.reservation;
       const reservations =
-        upcomingReservationsByTable.get(reservation.serviceLocationId) ?? [];
+        upcomingReservationsByTable.get(assignment.serviceLocationId) ?? [];
       reservations.push(reservation);
       upcomingReservationsByTable.set(
-        reservation.serviceLocationId,
+        assignment.serviceLocationId,
         reservations,
       );
     }

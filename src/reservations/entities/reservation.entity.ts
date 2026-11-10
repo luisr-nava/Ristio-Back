@@ -5,16 +5,21 @@ import {
   Index,
   JoinColumn,
   ManyToOne,
+  OneToMany,
   PrimaryGeneratedColumn,
   UpdateDateColumn,
 } from 'typeorm';
 import { Restaurant } from '../../restaurants/entities/restaurant.entity.js';
 import { ServiceLocation } from '../../service-locations/entities/service-location.entity.js';
+import { ReservationLocation } from './reservation-location.entity.js';
 
 export enum ReservationStatus {
+  PENDING = 'PENDING',
   CONFIRMED = 'CONFIRMED',
+  SEATED = 'SEATED',
   CANCELLED = 'CANCELLED',
   COMPLETED = 'COMPLETED',
+  NO_SHOW = 'NO_SHOW',
 }
 
 @Index('IDX_reservation_restaurant_interval', [
@@ -48,6 +53,9 @@ export class Reservation {
   })
   @JoinColumn({ name: 'serviceLocationId' })
   serviceLocation: ServiceLocation;
+
+  @OneToMany(() => ReservationLocation, (location) => location.reservation)
+  locations: ReservationLocation[];
 
   @Column({ type: 'varchar', length: 120 })
   customerName: string;

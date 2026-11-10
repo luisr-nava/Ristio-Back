@@ -23,7 +23,13 @@ export const OPENING_HOUR_DAYS = [
 export type OpeningHourDay = (typeof OPENING_HOUR_DAYS)[number];
 export type OpeningHours = Array<{
   day: OpeningHourDay;
-  periods: Array<{ start: string; end: string }>;
+  periods: Array<{
+    id?: string;
+    name?: string;
+    start: string;
+    end: string;
+    isEnabled?: boolean;
+  }>;
 }>;
 
 @Index(['ownerId'], { unique: true })

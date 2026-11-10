@@ -2,13 +2,27 @@ import { ConfigService } from '@nestjs/config';
 import { TypeOrmModuleOptions } from '@nestjs/typeorm';
 import { dirname, join } from 'path';
 import { fileURLToPath } from 'url';
+import { AddReservationOperationalStatuses1768089600000 } from '../database/migrations/1768089600000-add-reservation-operational-statuses.js';
+import { AddReservationAvailabilityIndex1768176000000 } from '../database/migrations/1768176000000-add-reservation-availability-index.js';
+import { AddReservationLocations1768262400000 } from '../database/migrations/1768262400000-add-reservation-locations.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
 export const typeORMConfig = (
   configService: ConfigService,
 ): TypeOrmModuleOptions => {
-  const nodeEnv = configService.get<string>('NODE_ENV') ?? 'development';
+  const nodeEnv = configService.get<string>('NODE_ENV');
+  const dbHost = configService.get<string>('DB_HOST')?.trim().toLowerCase();
+  const database = configService.get<string>('DB_NAME')?.trim();
+  const isLocalDatabaseHost =
+    dbHost === 'localhost' ||
+    dbHost === '127.0.0.1' ||
+    dbHost === '::1' ||
+    dbHost === '[::1]';
+  const shouldRunLocalDevelopmentMigrations =
+    nodeEnv === 'development' &&
+    database === 'ristio' &&
+    isLocalDatabaseHost;
 
   return {
     type: 'postgres',
@@ -21,11 +35,16 @@ export const typeORMConfig = (
     entities: [join(__dirname, '..', '**', '*.entity.{ts,js}')],
     subscribers: [join(__dirname, '..', '**', '*.subscriber.{ts,js}')],
 
-    migrations: [join(__dirname, '..', 'database', 'migrations', '*.{ts,js}')],
+    migrations: [
+      AddReservationOperationalStatuses1768089600000,
+      AddReservationAvailabilityIndex1768176000000,
+      AddReservationLocations1768262400000,
+    ],
 
-    synchronize: true,
+    synchronize: false,
 
-    migrationsRun: false,
+    migrationsRun: shouldRunLocalDevelopmentMigrations,
+    migrationsTransactionMode: 'each',
 
     retryAttempts: 5,
     retryDelay: 3000,

@@ -432,6 +432,7 @@ export class RestaurantsService {
       OPENING_HOUR_DAYS.map((day, index) => [day, index]),
     );
     const seenDays = new Set<string>();
+    const shiftIds = new Set<string>();
     const intervals: Array<{ start: number; end: number }> = [];
     for (const entry of value) {
       if (
@@ -461,6 +462,15 @@ export class RestaurantsService {
           !('end' in period) ||
           typeof period.start !== 'string' ||
           typeof period.end !== 'string' ||
+          ('id' in period &&
+            period.id !== undefined &&
+            (typeof period.id !== 'string' || period.id.length > 120)) ||
+          ('name' in period &&
+            period.name !== undefined &&
+            (typeof period.name !== 'string' || period.name.length > 80)) ||
+          ('isEnabled' in period &&
+            period.isEnabled !== undefined &&
+            typeof period.isEnabled !== 'boolean') ||
           !/^([01]\d|2[0-3]):[0-5]\d$/.test(period.start) ||
           !/^([01]\d|2[0-3]):[0-5]\d$/.test(period.end)
         ) {
@@ -471,17 +481,30 @@ export class RestaurantsService {
         }
         const startMinutes = this.timeToMinutes(period.start);
         const endMinutes = this.timeToMinutes(period.end);
+        if (period.id) {
+          if (shiftIds.has(period.id)) {
+            throw new BadRequestException({
+              code: 'INVALID_OPENING_HOURS',
+              message: 'Los identificadores de las franjas deben ser únicos.',
+            });
+          }
+          shiftIds.add(period.id);
+        }
         if (startMinutes === endMinutes) {
           throw new BadRequestException({
             code: 'INVALID_OPENING_HOURS',
             message: 'Una franja horaria debe tener una duración positiva.',
           });
         }
-        intervals.push({
-          start: index * 1440 + startMinutes,
-          end:
-            index * 1440 + endMinutes + (endMinutes < startMinutes ? 1440 : 0),
-        });
+        if (period.isEnabled !== false) {
+          intervals.push({
+            start: index * 1440 + startMinutes,
+            end:
+              index * 1440 +
+              endMinutes +
+              (endMinutes < startMinutes ? 1440 : 0),
+          });
+        }
       }
     }
     if (seenDays.size !== OPENING_HOUR_DAYS.length) {

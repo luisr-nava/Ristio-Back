@@ -221,7 +221,7 @@ export class ReportsService {
       .getRepository(Reservation)
       .createQueryBuilder('reservation')
       .select('reservation.status', 'status')
-      .addSelect('COUNT(reservation.id)', 'count')
+      .addSelect('COUNT(DISTINCT reservation.id)', 'count')
       .where('reservation.restaurantId = :restaurantId', params)
       .andWhere('reservation.deletedAt IS NULL')
       .andWhere(
@@ -236,12 +236,15 @@ export class ReportsService {
     return {
       total: rows.reduce((total, row) => total + Number(row.count), 0),
       byStatus: {
+        [ReservationStatus.PENDING]: counts.get(ReservationStatus.PENDING) ?? 0,
         [ReservationStatus.CONFIRMED]:
           counts.get(ReservationStatus.CONFIRMED) ?? 0,
+        [ReservationStatus.SEATED]: counts.get(ReservationStatus.SEATED) ?? 0,
         [ReservationStatus.CANCELLED]:
           counts.get(ReservationStatus.CANCELLED) ?? 0,
         [ReservationStatus.COMPLETED]:
           counts.get(ReservationStatus.COMPLETED) ?? 0,
+        [ReservationStatus.NO_SHOW]: counts.get(ReservationStatus.NO_SHOW) ?? 0,
       },
     };
   }

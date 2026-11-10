@@ -20,6 +20,8 @@ import { ForgotPasswordDto } from './dto/forgot-password.dto.js';
 import { ResendVerificationDto } from './dto/resend-verification.dto.js';
 import { ResetPasswordDto } from './dto/reset-password.dto.js';
 import { VerifyEmailDto } from './dto/verify-email.dto.js';
+import { ChangePasswordDto } from './dto/change-password.dto.js';
+import { UpdateAuthenticatedProfileDto } from './dto/update-authenticated-profile.dto.js';
 import { User } from './entities/user.entity.js';
 import { JwtAuthGuard } from './guards/jwt-auth.guard.js';
 
@@ -48,6 +50,33 @@ export class AuthController {
   @UseGuards(JwtAuthGuard)
   me(@Req() request: { user: User }) {
     return this.authService.getAuthenticatedSession(request.user);
+  }
+
+  @Patch('me')
+  @UseGuards(JwtAuthGuard)
+  updateAuthenticatedProfile(
+    @Req() request: { user: User },
+    @Body() updateProfileDto: UpdateAuthenticatedProfileDto,
+  ) {
+    return this.authService.updateAuthenticatedProfile(
+      request.user.id,
+      updateProfileDto,
+    );
+  }
+
+  @Patch('me/password')
+  @UseGuards(JwtAuthGuard)
+  async changeAuthenticatedPassword(
+    @Req() request: { user: User },
+    @Body() changePasswordDto: ChangePasswordDto,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    const result = await this.authService.changeAuthenticatedPassword(
+      request.user.id,
+      changePasswordDto,
+    );
+    this.authService.clearRefreshCookie(response);
+    return result;
   }
 
   @Post('login')

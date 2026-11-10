@@ -5,18 +5,39 @@ import {
   IsBoolean,
   IsIn,
   IsOptional,
+  IsString,
   Matches,
+  MaxLength,
   ValidateNested,
 } from 'class-validator';
 import { CreateRestaurantDto } from './create-restaurant.dto.js';
 import { OPENING_HOUR_DAYS } from '../entities/restaurant.entity.js';
 
 export class OpeningHoursPeriodDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  id?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  name?: string;
+
   @Matches(/^([01]\d|2[0-3]):[0-5]\d$/)
   start: string;
 
   @Matches(/^([01]\d|2[0-3]):[0-5]\d$/)
   end: string;
+
+  @Transform(({ value }: { value: unknown }) => {
+    if (value === 'true') return true;
+    if (value === 'false') return false;
+    return value;
+  })
+  @IsOptional()
+  @IsBoolean()
+  isEnabled?: boolean;
 }
 
 export class OpeningHoursDayDto {

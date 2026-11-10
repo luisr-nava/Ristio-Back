@@ -11,7 +11,9 @@ import {
 import type { Request, Response } from 'express';
 import { JwtService } from '@nestjs/jwt';
 import { CreateAuthDto } from './dto/create-auth.dto.js';
+import { ChangePasswordDto } from './dto/change-password.dto.js';
 import { UpdateAuthDto } from './dto/update-auth.dto.js';
+import { UpdateAuthenticatedProfileDto } from './dto/update-authenticated-profile.dto.js';
 import { CreateUserDto } from './dto/create-user.dto.js';
 import { InjectRepository } from '@nestjs/typeorm';
 import { OAuth2Client } from 'google-auth-library';
@@ -413,6 +415,85 @@ export class AuthService {
     };
   }
 
+  async updateAuthenticatedProfile(
+    userId: string,
+    dto: UpdateAuthenticatedProfileDto,
+  ) {
+    const user = await this.authRepository.findOne({
+      where: { id: userId },
+    });
+    if (!user || !user.isActive) {
+      throw new UnauthorizedException('Usuario no autorizado.');
+    }
+
+    if (dto.fullName !== undefined) {
+      user.fullName = dto.fullName;
+    }
+    if (dto.profileImage !== undefined) {
+      user.profileImage = dto.profileImage || undefined;
+    }
+
+    const updatedUser = await this.authRepository.save(user);
+    return { user: this.toUserResponse(updatedUser) };
+  }
+
+  async changeAuthenticatedPassword(userId: string, dto: ChangePasswordDto) {
+    await this.dataSource.transaction(async (manager) => {
+      const userRepository = manager.getRepository(User);
+      const identityRepository = manager.getRepository(AuthIdentity);
+      const user = await userRepository.findOne({
+        where: { id: userId },
+        lock: { mode: 'pessimistic_write' },
+      });
+
+      if (!user || !user.isActive) {
+        throw new UnauthorizedException('Usuario no autorizado.');
+      }
+
+      if (!user.password) {
+        const googleIdentity = await identityRepository.findOneBy({
+          userId: user.id,
+          provider: GOOGLE_PROVIDER,
+        });
+        if (googleIdentity) {
+          throw new ConflictException({
+            code: 'AUTH_METHOD_CONFLICT',
+            message:
+              'Esta cuenta utiliza Google y no tiene una contraseña local.',
+          });
+        }
+        this.throwInvalidCredentials();
+      }
+
+      const currentPasswordMatches = await bcrypt.compare(
+        dto.currentPassword,
+        user.password,
+      );
+      if (!currentPasswordMatches) {
+        this.throwInvalidCredentials();
+      }
+
+      const newPasswordMatchesCurrent = await bcrypt.compare(
+        dto.newPassword,
+        user.password,
+      );
+      if (newPasswordMatchesCurrent) {
+        throw new BadRequestException({
+          code: 'PASSWORD_UNCHANGED',
+          message: 'La nueva contraseña debe ser diferente de la actual.',
+        });
+      }
+
+      user.password = await bcrypt.hash(dto.newPassword, 10);
+      await userRepository.save(user);
+      await this.revokeOwnerRefreshSessions(manager, user.id, new Date());
+    });
+
+    return {
+      message: 'Contraseña actualizada. Iniciá sesión nuevamente.',
+    };
+  }
+
   async getOnboardingState(userId: string) {
     const user = await this.authRepository.findOne({ where: { id: userId } });
     if (!user) {
@@ -763,6 +844,24 @@ export class AuthService {
     }
 
     await query.execute();
+  }
+
+  private async revokeOwnerRefreshSessions(
+    manager: EntityManager,
+    ownerId: string,
+    now: Date,
+  ) {
+    await manager
+      .getRepository(RefreshTokenSession)
+      .createQueryBuilder()
+      .update(RefreshTokenSession)
+      .set({ revokedAt: now })
+      .where('"subjectType" = :subjectType', {
+        subjectType: RefreshTokenSubjectType.OWNER,
+      })
+      .andWhere('"ownerId" = :ownerId', { ownerId })
+      .andWhere('"revokedAt" IS NULL')
+      .execute();
   }
 
   private async createStaffAccessToken(employee: Employee) {
