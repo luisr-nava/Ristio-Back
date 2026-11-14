@@ -1,8 +1,11 @@
 import {
   Body,
+  CanActivate,
   Controller,
   Delete,
+  ExecutionContext,
   Get,
+  Injectable,
   Param,
   ParseUUIDPipe,
   Patch,
@@ -10,10 +13,18 @@ import {
   Put,
   Query,
   Req,
+  UnauthorizedException,
   UseGuards,
 } from '@nestjs/common';
+import { firstValueFrom, isObservable } from 'rxjs';
 import { User } from '../auth/entities/user.entity.js';
 import { Restaurant } from '../restaurants/entities/restaurant.entity.js';
+import { Employee, EmployeeRole } from '../employees/entities/employee.entity.js';
+import { StaffJwtGuard } from '../employees/guards/staff-jwt.guard.js';
+import {
+  StaffRoles,
+  StaffRolesGuard,
+} from '../employees/guards/staff-roles.guard.js';
 import { CreateCategoryDto } from './dto/create-category.dto.js';
 import { ListCategoriesDto } from './dto/list-categories.dto.js';
 import { UpdateCategoryOrderDto } from './dto/update-category-order.dto.js';
@@ -22,13 +33,58 @@ import { MenuService } from './menu.service.js';
 import { MenuReadAccessGuard } from './menu-read-access.guard.js';
 
 type RestaurantRequest = {
+  method: string;
   user?: User;
   restaurant?: Restaurant;
+  staff?: {
+    employee: Employee;
+    restaurant: Restaurant;
+  };
   menuGuest?: boolean;
 };
 
+@Injectable()
+export class OwnerGuestOrWaiterMenuReadGuard implements CanActivate {
+  constructor(
+    private readonly menuReadAccessGuard: MenuReadAccessGuard,
+    private readonly staffJwtGuard: StaffJwtGuard,
+    private readonly staffRolesGuard: StaffRolesGuard,
+  ) {}
+
+  async canActivate(context: ExecutionContext): Promise<boolean> {
+    const request = context.switchToHttp().getRequest<RestaurantRequest>();
+
+    try {
+      return await this.runGuard(this.menuReadAccessGuard, context);
+    } catch (error) {
+      if (
+        request.method !== 'GET' ||
+        !(error instanceof UnauthorizedException)
+      ) {
+        throw error;
+      }
+    }
+
+    await this.runGuard(this.staffJwtGuard, context);
+    await this.runGuard(this.staffRolesGuard, context);
+    request.restaurant = request.staff!.restaurant;
+    return true;
+  }
+
+  private async runGuard(
+    guard: CanActivate,
+    context: ExecutionContext,
+  ): Promise<boolean> {
+    const result = guard.canActivate(context);
+    return isObservable(result)
+      ? firstValueFrom(result)
+      : await Promise.resolve(result);
+  }
+}
+
 @Controller('menu/categories')
-@UseGuards(MenuReadAccessGuard)
+@StaffRoles(EmployeeRole.WAITER)
+@UseGuards(OwnerGuestOrWaiterMenuReadGuard)
 export class MenuController {
   constructor(private readonly menuService: MenuService) {}
 

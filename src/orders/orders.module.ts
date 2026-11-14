@@ -13,6 +13,7 @@ import { Employee } from '../employees/entities/employee.entity.js';
 import { JwtModule } from '@nestjs/jwt';
 import { envs } from '../config/envs.js';
 import { OrdersAccessGuard } from './orders-access.guard.js';
+import { IdempotencyModule } from '../idempotency/idempotency.module.js';
 @Module({
   imports: [
     TypeOrmModule.forFeature([
@@ -25,6 +26,7 @@ import { OrdersAccessGuard } from './orders-access.guard.js';
       Employee,
     ]),
     JwtModule.register({ secret: envs.jwtSecret }),
+    IdempotencyModule,
   ],
   controllers: [AccountsController, OrdersController],
   providers: [OrdersService, OrdersAccessGuard],

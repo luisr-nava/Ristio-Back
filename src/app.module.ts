@@ -13,7 +13,9 @@ import { OrdersModule } from './orders/orders.module.js';
 import { GuestSessionsModule } from './guest-sessions/guest-sessions.module.js';
 import { ReservationsModule } from './reservations/reservations.module.js';
 import { ReportsModule } from './reports/reports.module.js';
+import { DashboardModule } from './dashboard/dashboard.module.js';
 import { typeORMConfig } from './config/typeorm.config.js';
+import { RealtimeModule } from './realtime/realtime.module.js';
 
 @Module({
   imports: [
@@ -33,7 +35,9 @@ import { typeORMConfig } from './config/typeorm.config.js';
     GuestSessionsModule,
     ReservationsModule,
     ReportsModule,
+    DashboardModule,
     RestaurantsModule,
+    RealtimeModule,
   ],
   // controllers: [AppController],
   // providers: [AppService],

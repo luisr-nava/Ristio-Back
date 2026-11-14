@@ -11,6 +11,7 @@ import { OnboardingCompletedGuard } from '../auth/guards/onboarding-completed.gu
 import { RestaurantOwnerGuard } from '../auth/guards/restaurant-owner.guard.js';
 import { Restaurant } from '../restaurants/entities/restaurant.entity.js';
 import { GuestJwtGuard } from '../guest-sessions/guest-jwt.guard.js';
+import { QrAccessService } from '../guest-sessions/qr-access.service.js';
 import {
   Account,
   AccountServiceType,
@@ -21,6 +22,7 @@ import { AccountLocation } from '../orders/entities/account-location.entity.js';
 type MenuRequest = {
   headers: { authorization?: string };
   method: string;
+  query?: { qrToken?: string };
   guest?: {
     accountId: string;
     restaurantId: string;
@@ -38,6 +40,7 @@ export class MenuReadAccessGuard implements CanActivate {
     private readonly onboardingCompletedGuard: OnboardingCompletedGuard,
     private readonly restaurantOwnerGuard: RestaurantOwnerGuard,
     private readonly dataSource: DataSource,
+    private readonly qrAccessService: QrAccessService,
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
@@ -73,6 +76,16 @@ export class MenuReadAccessGuard implements CanActivate {
       }
 
       request.restaurant = { id: account.restaurantId } as Restaurant;
+      request.menuGuest = true;
+      return true;
+    }
+
+    if (request.method === 'GET' && request.query?.qrToken) {
+      const { restaurant } = await this.qrAccessService.resolveTable(
+        request.query.qrToken,
+      );
+
+      request.restaurant = { id: restaurant.id } as Restaurant;
       request.menuGuest = true;
       return true;
     }

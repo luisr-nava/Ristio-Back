@@ -592,6 +592,7 @@ export class AuthService {
           id: restaurant.id,
           name: restaurant.name,
           currencyCode: restaurant.currencyCode,
+          timezone: restaurant.timezone,
         },
       },
     };

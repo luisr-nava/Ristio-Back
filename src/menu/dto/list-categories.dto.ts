@@ -1,7 +1,20 @@
 import { Type } from 'class-transformer';
-import { IsIn, IsInt, IsOptional, Max, Min } from 'class-validator';
+import {
+  IsIn,
+  IsInt,
+  IsOptional,
+  IsString,
+  Max,
+  MaxLength,
+  Min,
+} from 'class-validator';
 
 export class ListCategoriesDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(255)
+  qrToken?: string;
+
   @IsOptional()
   @Type(() => Number)
   @IsInt()

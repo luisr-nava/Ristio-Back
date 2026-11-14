@@ -23,11 +23,15 @@ import {
 } from './dto/reservation-shifts.dto.js';
 import { ReservationsAccessGuard } from './reservations-access.guard.js';
 import { ReservationsService } from './reservations.service.js';
+import { REALTIME_EVENTS, RealtimeService } from '../realtime/realtime.service.js';
 
 @Controller('reservations')
 @UseGuards(ReservationsAccessGuard)
 export class ReservationsController {
-  constructor(private readonly service: ReservationsService) {}
+  constructor(
+    private readonly service: ReservationsService,
+    private readonly realtime: RealtimeService,
+  ) {}
 
   @Get()
   list(@Req() request: any, @Query() query: ListReservationsDto) {
@@ -40,8 +44,10 @@ export class ReservationsController {
   }
 
   @Post('shifts')
-  createShift(@Req() request: any, @Body() dto: CreateReservationShiftDto) {
-    return this.service.createShift(request.restaurant.id, dto);
+  async createShift(@Req() request: any, @Body() dto: CreateReservationShiftDto) {
+    const result = await this.service.createShift(request.restaurant.id, dto);
+    this.emitReservationUpdate(request.restaurant.id);
+    return result;
   }
 
   @Patch('shifts/:id')
@@ -50,12 +56,14 @@ export class ReservationsController {
     @Param('id') id: string,
     @Body() dto: UpdateReservationShiftDto,
   ) {
-    return this.service.updateShift(request.restaurant.id, id, dto);
+    return this.updateShiftAndEmit(request.restaurant.id, id, dto);
   }
 
   @Delete('shifts/:id')
-  removeShift(@Req() request: any, @Param('id') id: string) {
-    return this.service.removeShift(request.restaurant.id, id);
+  async removeShift(@Req() request: any, @Param('id') id: string) {
+    const result = await this.service.removeShift(request.restaurant.id, id);
+    this.emitReservationUpdate(request.restaurant.id);
+    return result;
   }
 
   @Get('availability')
@@ -75,8 +83,10 @@ export class ReservationsController {
   }
 
   @Post()
-  create(@Req() request: any, @Body() dto: CreateReservationDto) {
-    return this.service.create(request.restaurant.id, dto);
+  async create(@Req() request: any, @Body() dto: CreateReservationDto) {
+    const result = await this.service.create(request.restaurant.id, dto);
+    this.emitReservationUpdate(request.restaurant.id);
+    return result;
   }
 
   @Patch(':id')
@@ -85,7 +95,7 @@ export class ReservationsController {
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
     @Body() dto: UpdateReservationDto,
   ) {
-    return this.service.update(request.restaurant.id, id, dto);
+    return this.updateReservationAndEmit(request.restaurant.id, id, dto);
   }
 
   @Delete(':id')
@@ -93,6 +103,40 @@ export class ReservationsController {
     @Req() request: any,
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
   ) {
-    return this.service.remove(request.restaurant.id, id);
+    return this.removeReservationAndEmit(request.restaurant.id, id);
+  }
+
+  private async updateShiftAndEmit(
+    restaurantId: string,
+    id: string,
+    dto: UpdateReservationShiftDto,
+  ) {
+    const result = await this.service.updateShift(restaurantId, id, dto);
+    this.emitReservationUpdate(restaurantId);
+    return result;
+  }
+
+  private async updateReservationAndEmit(
+    restaurantId: string,
+    id: string,
+    dto: UpdateReservationDto,
+  ) {
+    const result = await this.service.update(restaurantId, id, dto);
+    this.emitReservationUpdate(restaurantId);
+    return result;
+  }
+
+  private async removeReservationAndEmit(restaurantId: string, id: string) {
+    const result = await this.service.remove(restaurantId, id);
+    this.emitReservationUpdate(restaurantId);
+    return result;
+  }
+
+  private emitReservationUpdate(restaurantId: string) {
+    this.realtime.emitToRestaurant(
+      restaurantId,
+      REALTIME_EVENTS.RESERVATION_UPDATED,
+      {},
+    );
   }
 }

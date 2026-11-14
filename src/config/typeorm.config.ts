@@ -5,6 +5,7 @@ import { fileURLToPath } from 'url';
 import { AddReservationOperationalStatuses1768089600000 } from '../database/migrations/1768089600000-add-reservation-operational-statuses.js';
 import { AddReservationAvailabilityIndex1768176000000 } from '../database/migrations/1768176000000-add-reservation-availability-index.js';
 import { AddReservationLocations1768262400000 } from '../database/migrations/1768262400000-add-reservation-locations.js';
+import { AddGuestIdempotencyKeys1794355200000 } from '../database/migrations/1794355200000-add-guest-idempotency-keys.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -20,9 +21,7 @@ export const typeORMConfig = (
     dbHost === '::1' ||
     dbHost === '[::1]';
   const shouldRunLocalDevelopmentMigrations =
-    nodeEnv === 'development' &&
-    database === 'ristio' &&
-    isLocalDatabaseHost;
+    nodeEnv === 'development' && database === 'ristio' && isLocalDatabaseHost;
 
   return {
     type: 'postgres',
@@ -39,6 +38,7 @@ export const typeORMConfig = (
       AddReservationOperationalStatuses1768089600000,
       AddReservationAvailabilityIndex1768176000000,
       AddReservationLocations1768262400000,
+      AddGuestIdempotencyKeys1794355200000,
     ],
 
     synchronize: false,

@@ -21,30 +21,44 @@ import { UpdateServiceLocationDto } from './dto/update-service-location.dto.js';
 import { CreateBarDto } from './dto/create-bar.dto.js';
 import { ServiceLocationType } from './entities/service-location.entity.js';
 import { CreateServiceLocationPipe } from './pipes/create-service-location.pipe.js';
+import { REALTIME_EVENTS, RealtimeService } from '../realtime/realtime.service.js';
 
 @Controller('service-locations')
 @UseGuards(JwtAuthGuard, OnboardingCompletedGuard, RestaurantOwnerGuard)
 export class ServiceLocationsController {
   constructor(
     private readonly serviceLocationsService: ServiceLocationsService,
+    private readonly realtime: RealtimeService,
   ) {}
 
   @Post()
-  create(
+  async create(
     @Req() request: { restaurant: { id: string } },
     @Body(new CreateServiceLocationPipe())
     dto: CreateServiceLocationDto | CreateBarDto,
   ) {
     if (dto.type === ServiceLocationType.BAR) {
-      return this.serviceLocationsService.createBar(
+      const result = await this.serviceLocationsService.createBar(
         request.restaurant.id,
         dto as CreateBarDto,
       );
+      this.realtime.emitToRestaurant(
+        request.restaurant.id,
+        REALTIME_EVENTS.TABLE_UPDATED,
+        {},
+      );
+      return result;
     }
-    return this.serviceLocationsService.createTable(
+    const result = await this.serviceLocationsService.createTable(
       request.restaurant.id,
       dto as CreateServiceLocationDto,
     );
+    this.realtime.emitToRestaurant(
+      request.restaurant.id,
+      REALTIME_EVENTS.TABLE_UPDATED,
+      {},
+    );
+    return result;
   }
 
   @Get()
@@ -54,35 +68,56 @@ export class ServiceLocationsController {
   ) {
     return this.serviceLocationsService.list(request.restaurant.id, query);
   }
-  @Patch(':id') update(
+  @Patch(':id') async update(
     @Req() request: { restaurant: { id: string }; user: { id: string } },
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
     @Body() dto: UpdateServiceLocationDto,
   ) {
-    return this.serviceLocationsService.updateServiceLocation(
+    const result = await this.serviceLocationsService.updateServiceLocation(
       request.restaurant.id,
       request.user.id,
       id,
       dto,
     );
+    this.realtime.emitToRestaurant(
+      request.restaurant.id,
+      REALTIME_EVENTS.TABLE_UPDATED,
+      { locationId: id },
+    );
+    return result;
   }
   @Delete(':id')
-  remove(
+  async remove(
     @Req() request: { restaurant: { id: string }; user: { id: string } },
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
   ) {
-    return this.serviceLocationsService.removeTable(
+    const result = await this.serviceLocationsService.removeTable(
       request.restaurant.id,
       id,
       request.user.id,
     );
+    this.realtime.emitToRestaurant(
+      request.restaurant.id,
+      REALTIME_EVENTS.TABLE_UPDATED,
+      { locationId: id },
+    );
+    return result;
   }
 
   @Post(':id/restore')
-  restore(
+  async restore(
     @Req() request: { restaurant: { id: string } },
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
   ) {
-    return this.serviceLocationsService.restoreTable(request.restaurant.id, id);
+    const result = await this.serviceLocationsService.restoreTable(
+      request.restaurant.id,
+      id,
+    );
+    this.realtime.emitToRestaurant(
+      request.restaurant.id,
+      REALTIME_EVENTS.TABLE_UPDATED,
+      { locationId: id },
+    );
+    return result;
   }
 }

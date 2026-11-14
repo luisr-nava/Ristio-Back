@@ -1,12 +1,17 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { AuthModule } from '../auth/auth.module.js';
+import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard.js';
+import { EmployeesModule } from '../employees/employees.module.js';
 import { Floor } from './entities/floor.entity.js';
-import { FloorsController } from './floors.controller.js';
+import {
+  FloorsController,
+  OwnerOrWaiterFloorsGuard,
+} from './floors.controller.js';
 import { FloorsService } from './floors.service.js';
 @Module({
-  imports: [TypeOrmModule.forFeature([Floor]), AuthModule],
+  imports: [TypeOrmModule.forFeature([Floor]), AuthModule, EmployeesModule],
   controllers: [FloorsController],
-  providers: [FloorsService],
+  providers: [FloorsService, JwtAuthGuard, OwnerOrWaiterFloorsGuard],
 })
 export class FloorsModule {}

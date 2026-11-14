@@ -274,6 +274,7 @@ export class EmployeesService {
         id: e.restaurant.id,
         name: e.restaurant.name,
         currencyCode: e.restaurant.currencyCode,
+        timezone: e.restaurant.timezone,
       },
     };
   }

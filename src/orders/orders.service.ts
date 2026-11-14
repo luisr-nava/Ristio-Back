@@ -5,7 +5,9 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { DataSource, In, IsNull } from 'typeorm';
+import { DataSource, EntityManager, In, IsNull } from 'typeorm';
+import { GuestIdempotencyOperation } from '../idempotency/entities/guest-idempotency-key.entity.js';
+import { IdempotencyService } from '../idempotency/idempotency.service.js';
 import { Product } from '../menu/entities/product.entity.js';
 import { Restaurant } from '../restaurants/entities/restaurant.entity.js';
 import { BarSeat } from '../service-locations/entities/bar-seat.entity.js';
@@ -36,7 +38,10 @@ import {
 
 @Injectable()
 export class OrdersService {
-  constructor(private readonly ds: DataSource) {}
+  constructor(
+    private readonly ds: DataSource,
+    private readonly idempotencyService: IdempotencyService,
+  ) {}
 
   async createAccount(
     restaurantId: string,
@@ -67,11 +72,12 @@ export class OrdersService {
     customerReference?: string,
   ) {
     const account = await this.ds.transaction((manager) =>
-      this.createAccountInTransaction(manager, restaurantId, null, {
-        serviceType: AccountServiceType.DINE_IN,
-        serviceLocationIds: [tableId],
+      this.createGuestTableAccountInTransaction(
+        manager,
+        restaurantId,
+        tableId,
         customerReference,
-      }),
+      ),
     );
 
     return this.accountResponse(
@@ -87,118 +93,192 @@ export class OrdersService {
     dto: CreateOrderDto,
     guestLocationId?: string,
   ) {
-    return this.ds.transaction(async (manager) => {
-      if (!!dto.accountId === !!dto.account) {
-        throw new BadRequestException({
-          code: 'ORDER_ACCOUNT_REQUIRED',
-          message:
-            'Debe indicar una cuenta existente o los datos para crearla.',
-        });
-      }
-
-      let account: Account;
-
-      if (dto.accountId) {
-        account = (await manager.getRepository(Account).findOne({
-          where: { id: dto.accountId, restaurantId },
-          lock: { mode: 'pessimistic_write' },
-        })) as Account;
-
-        if (!account) {
-          this.notFound('ACCOUNT_NOT_FOUND', 'Cuenta no encontrada.');
-        }
-      } else {
-        if (dto.account!.serviceType === AccountServiceType.DINE_IN) {
-          throw new BadRequestException({
-            code: 'ORDER_ACCOUNT_REQUIRED',
-            message: 'Las comandas de salón requieren una cuenta abierta.',
-          });
-        }
-
-        account = await this.createAccountInTransaction(
-          manager,
-          restaurantId,
-          createdBy,
-          dto.account!,
-        );
-      }
-
-      if (account.status !== AccountStatus.OPEN) {
-        throw new ConflictException({
-          code: 'ACCOUNT_CLOSED',
-          message: 'La cuenta está cerrada.',
-        });
-      }
-
-      if (
-        guestLocationId &&
-        (account.serviceType !== AccountServiceType.DINE_IN ||
-          !(await manager.getRepository(AccountLocation).findOneBy({
-            accountId: account.id,
-            serviceLocationId: guestLocationId,
-          })))
-      ) {
-        throw new ConflictException({
-          code: 'GUEST_ACCOUNT_FORBIDDEN',
-          message: 'La sesión no corresponde a esta cuenta.',
-        });
-      }
-
-      const products = await manager.getRepository(Product).find({
-        where: {
-          id: In(dto.items.map((item) => item.productId)),
-          restaurantId,
-          deletedAt: IsNull(),
-          isAvailable: true,
-        },
-      });
-
-      if (
-        products.length !== dto.items.length ||
-        new Set(dto.items.map((item) => item.productId)).size !==
-          dto.items.length
-      ) {
-        this.notFound(
-          'PRODUCT_NOT_FOUND',
-          'Uno o más productos no están disponibles.',
-        );
-      }
-
-      const restaurant = await manager
-        .getRepository(Restaurant)
-        .findOneBy({ id: restaurantId });
-
-      const order = await manager.getRepository(Order).save({
+    const order = await this.ds.transaction((manager) =>
+      this.createOrderInTransaction(
+        manager,
         restaurantId,
-        accountId: account.id,
         createdBy,
-        notes: dto.notes ?? null,
-        kitchenStatus: OrderKitchenStatus.UNCONFIRMED,
-      });
+        dto,
+        guestLocationId,
+      ),
+    );
 
-      const productsById = new Map(
-        products.map((product) => [product.id, product]),
-      );
+    return this.orderResponse(this.ds.manager, order);
+  }
 
-      await manager.getRepository(OrderItem).save(
-        dto.items.map((item) => {
-          const product = productsById.get(item.productId)!;
-
-          return {
-            orderId: order.id,
-            productId: product.id,
-            accountId: account.id,
-            productName: product.name,
-            unitPriceMinor: product.priceMinor,
-            currencyCode: restaurant!.currencyCode,
+  async createGuestOrder(
+    restaurantId: string,
+    accountId: string,
+    dto: CreateOrderDto,
+    guestLocationId: string,
+    idempotencyKey?: string,
+  ) {
+    const order = await this.idempotencyService.execute(
+      {
+        operation: GuestIdempotencyOperation.ORDER,
+        restaurantId,
+        scopeId: accountId,
+        key: idempotencyKey,
+        payload: {
+          notes: dto.notes ?? null,
+          items: dto.items.map((item) => ({
+            productId: item.productId,
             quantity: item.quantity,
             notes: item.notes ?? null,
-          };
+          })),
+        },
+      },
+      (manager) =>
+        this.createOrderInTransaction(
+          manager,
+          restaurantId,
+          null,
+          {
+            accountId,
+            items: dto.items,
+            ...(dto.notes !== undefined ? { notes: dto.notes } : {}),
+          },
+          guestLocationId,
+        ),
+      (manager, orderId) =>
+        manager.getRepository(Order).findOneBy({
+          id: orderId,
+          restaurantId,
+          accountId,
         }),
-      );
+    );
 
-      return this.orderResponse(manager, order);
+    return this.orderResponse(this.ds.manager, order, accountId);
+  }
+
+  async createGuestTableAccountInTransaction(
+    manager: EntityManager,
+    restaurantId: string,
+    tableId: string,
+    customerReference?: string,
+  ) {
+    return this.createAccountInTransaction(manager, restaurantId, null, {
+      serviceType: AccountServiceType.DINE_IN,
+      serviceLocationIds: [tableId],
+      customerReference,
     });
+  }
+
+  private async createOrderInTransaction(
+    manager: EntityManager,
+    restaurantId: string,
+    createdBy: string | null,
+    dto: CreateOrderDto,
+    guestLocationId?: string,
+  ): Promise<Order> {
+    if (!!dto.accountId === !!dto.account) {
+      throw new BadRequestException({
+        code: 'ORDER_ACCOUNT_REQUIRED',
+        message: 'Debe indicar una cuenta existente o los datos para crearla.',
+      });
+    }
+
+    let account: Account;
+
+    if (dto.accountId) {
+      account = (await manager.getRepository(Account).findOne({
+        where: { id: dto.accountId, restaurantId },
+        lock: { mode: 'pessimistic_write' },
+      })) as Account;
+
+      if (!account) {
+        this.notFound('ACCOUNT_NOT_FOUND', 'Cuenta no encontrada.');
+      }
+    } else {
+      if (dto.account!.serviceType === AccountServiceType.DINE_IN) {
+        throw new BadRequestException({
+          code: 'ORDER_ACCOUNT_REQUIRED',
+          message: 'Las comandas de salón requieren una cuenta abierta.',
+        });
+      }
+
+      account = await this.createAccountInTransaction(
+        manager,
+        restaurantId,
+        createdBy,
+        dto.account!,
+      );
+    }
+
+    if (account.status !== AccountStatus.OPEN) {
+      throw new ConflictException({
+        code: 'ACCOUNT_CLOSED',
+        message: 'La cuenta está cerrada.',
+      });
+    }
+
+    if (
+      guestLocationId &&
+      (account.serviceType !== AccountServiceType.DINE_IN ||
+        !(await manager.getRepository(AccountLocation).findOneBy({
+          accountId: account.id,
+          serviceLocationId: guestLocationId,
+        })))
+    ) {
+      throw new ConflictException({
+        code: 'GUEST_ACCOUNT_FORBIDDEN',
+        message: 'La sesión no corresponde a esta cuenta.',
+      });
+    }
+
+    const products = await manager.getRepository(Product).find({
+      where: {
+        id: In(dto.items.map((item) => item.productId)),
+        restaurantId,
+        deletedAt: IsNull(),
+        isAvailable: true,
+      },
+    });
+
+    if (
+      products.length !== dto.items.length ||
+      new Set(dto.items.map((item) => item.productId)).size !== dto.items.length
+    ) {
+      this.notFound(
+        'PRODUCT_NOT_FOUND',
+        'Uno o más productos no están disponibles.',
+      );
+    }
+
+    const restaurant = await manager
+      .getRepository(Restaurant)
+      .findOneBy({ id: restaurantId });
+
+    const order = await manager.getRepository(Order).save({
+      restaurantId,
+      accountId: account.id,
+      createdBy,
+      notes: dto.notes ?? null,
+      kitchenStatus: OrderKitchenStatus.UNCONFIRMED,
+    });
+
+    const productsById = new Map(
+      products.map((product) => [product.id, product]),
+    );
+
+    await manager.getRepository(OrderItem).save(
+      dto.items.map((item) => {
+        const product = productsById.get(item.productId)!;
+
+        return {
+          orderId: order.id,
+          productId: product.id,
+          accountId: account.id,
+          productName: product.name,
+          unitPriceMinor: product.priceMinor,
+          currencyCode: restaurant!.currencyCode,
+          quantity: item.quantity,
+          notes: item.notes ?? null,
+        };
+      }),
+    );
+
+    return order;
   }
 
   async listAccounts(restaurantId: string, q: ListAccountsDto) {
@@ -396,7 +476,8 @@ export class OrdersService {
         if (
           dto.status !== undefined ||
           dto.waiterCallStatus !== WaiterCallStatus.PENDING ||
-          Object.keys(dto).length !== 1
+          Object.values(dto).filter((value) => value !== undefined).length !==
+            1
         ) {
           throw new ForbiddenException({
             code: 'GUEST_ACCOUNT_UPDATE_FORBIDDEN',
@@ -1439,7 +1520,6 @@ export class OrdersService {
 
     return hasExactMembers ? { groupId, floorId } : null;
   }
-
 
   private async findDineInAccountFloorId(
     restaurantId: string,

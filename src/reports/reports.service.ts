@@ -7,7 +7,7 @@ import { DataSource, IsNull } from 'typeorm';
 import { Account, AccountStatus } from '../orders/entities/account.entity.js';
 import { Order, OrderKitchenStatus } from '../orders/entities/order.entity.js';
 import { OrderItem } from '../orders/entities/order-item.entity.js';
-import { ReportsQueryDto } from './dto/reports-query.dto.js';
+import { ReportsQueryDto, ReportSection } from './dto/reports-query.dto.js';
 import { Restaurant } from '../restaurants/entities/restaurant.entity.js';
 import {
   ServiceLocation,
@@ -19,13 +19,69 @@ import {
   Reservation,
   ReservationStatus,
 } from '../reservations/entities/reservation.entity.js';
+import {
+  AnalyticsGroupBy,
+  AnalyticsReadService,
+  AnalyticsRangeParameters,
+} from '../analytics/analytics-read.service.js';
+import { Floor } from '../floors/entities/floor.entity.js';
+import {
+  Employee,
+  EmployeeRole,
+} from '../employees/entities/employee.entity.js';
 
-type GroupBy = 'day' | 'week' | 'month';
-type CurrencyTotal = { currencyCode: string; totalMinor: string };
+type MenuProductRow = {
+  productId: string;
+  productName: string;
+  quantity: string;
+  ordersCount: string;
+  attributedTotalMinor: string;
+  currencyCode: string;
+  total: string;
+};
+
+type TableServiceRow = {
+  serviceLocationId: string;
+  name: string;
+  floorId: string | null;
+  floorName: string | null;
+  closedAccounts: string;
+};
+
+type TeamEmployeeRow = {
+  employeeId: string;
+  firstName: string;
+  lastName: string;
+  role: EmployeeRole;
+  isActive: boolean;
+  ordersCreated: string | null;
+  accountsOpened: string | null;
+  accountsClosed: string | null;
+};
+
+type ReservationSummaryRow = {
+  total: string;
+  pending: string;
+  confirmed: string;
+  seated: string;
+  cancelled: string;
+  completed: string;
+  noShow: string;
+  averagePartySize: string | null;
+};
+
+type ReservationEvolutionRow = {
+  period: string;
+  status: ReservationStatus;
+  total: string;
+};
 
 @Injectable()
 export class ReportsService {
-  constructor(private readonly dataSource: DataSource) {}
+  constructor(
+    private readonly dataSource: DataSource,
+    private readonly analyticsReadService: AnalyticsReadService,
+  ) {}
 
   async get(restaurantId: string, query: ReportsQueryDto) {
     const restaurant = await this.dataSource
@@ -37,21 +93,31 @@ export class ReportsService {
         message: 'Restaurante no encontrado.',
       });
     }
-    const range = this.resolveRange(query.from, query.to, restaurant.timezone);
+    const range = this.analyticsReadService.resolveDateRange(
+      query.from,
+      query.to,
+      restaurant.timezone,
+    );
     const groupBy = query.groupBy ?? 'day';
-    const params = {
+    const params: AnalyticsRangeParameters = {
       restaurantId,
       from: range.from,
+      to: range.to,
       toExclusive: range.toExclusive,
       timezone: restaurant.timezone,
     };
-    const [consumption, orders, topProducts, reservations, evolution] =
+
+    if (query.sections?.length) {
+      return this.selectedSections(params, groupBy, query);
+    }
+
+    const [closedAccountSummary, orders, topProducts, reservations, evolution] =
       await Promise.all([
-        this.historicalConsumption(params),
+        this.analyticsReadService.getClosedAccountSummary(params),
         this.orderStatistics(params),
         this.topProducts(params),
         this.reservationStatistics(params),
-        this.evolution(params, groupBy, range),
+        this.evolution(params, groupBy),
       ]);
     return {
       period: {
@@ -60,7 +126,14 @@ export class ReportsService {
         timezone: restaurant.timezone,
         groupBy,
       },
-      consumption,
+      consumption: {
+        byCurrency: closedAccountSummary.byCurrency.map((currency) => ({
+          currencyCode: currency.currencyCode,
+          totalMinor: currency.totalMinor,
+        })),
+        incompleteClosedAccountsCount:
+          closedAccountSummary.incompleteClosedAccountsCount,
+      },
       orders,
       topProducts,
       reservations,
@@ -69,7 +142,11 @@ export class ReportsService {
         ? {
             current: await this.currentIndicators(
               restaurantId,
-              this.resolveRange(undefined, undefined, restaurant.timezone),
+              this.analyticsReadService.resolveDateRange(
+                undefined,
+                undefined,
+                restaurant.timezone,
+              ),
               restaurant.timezone,
             ),
           }
@@ -77,50 +154,543 @@ export class ReportsService {
     };
   }
 
-  private async historicalConsumption(params: Record<string, string>) {
-    const rows = await this.dataSource
-      .getRepository(Account)
-      .createQueryBuilder('account')
-      .select('account.finalCurrencyCode', 'currencyCode')
-      .addSelect('SUM(CAST(account.finalTotalMinor AS numeric))', 'totalMinor')
-      .where('account.restaurantId = :restaurantId', params)
-      .andWhere('account.status = :status', { status: AccountStatus.CLOSED })
-      .andWhere(
-        'account.closedAt >= (CAST(:from AS date) AT TIME ZONE :timezone)',
-      )
-      .andWhere(
-        'account.closedAt < (CAST(:toExclusive AS date) AT TIME ZONE :timezone)',
-      )
-      .andWhere('account.finalTotalMinor IS NOT NULL')
-      .andWhere('account.finalCurrencyCode IS NOT NULL')
-      .groupBy('account.finalCurrencyCode')
-      .orderBy('account.finalCurrencyCode', 'ASC')
-      .getRawMany<CurrencyTotal>();
-    const incompleteClosedAccountsCount = await this.dataSource
-      .getRepository(Account)
-      .createQueryBuilder('account')
-      .where('account.restaurantId = :restaurantId', params)
-      .andWhere('account.status = :status', { status: AccountStatus.CLOSED })
-      .andWhere(
-        'account.closedAt >= (CAST(:from AS date) AT TIME ZONE :timezone)',
-      )
-      .andWhere(
-        'account.closedAt < (CAST(:toExclusive AS date) AT TIME ZONE :timezone)',
-      )
-      .andWhere(
-        '(account.finalTotalMinor IS NULL OR account.finalCurrencyCode IS NULL)',
-      )
-      .getCount();
+  private async selectedSections(
+    params: AnalyticsRangeParameters,
+    groupBy: AnalyticsGroupBy,
+    query: ReportsQueryDto,
+  ) {
+    const sections = query.sections ?? [];
+    if (sections.length !== 1) {
+      throw new BadRequestException({
+        code: 'REPORT_SECTION_COMBINATION_NOT_SUPPORTED',
+        message: 'Solo se puede solicitar una sección de reporte a la vez.',
+      });
+    }
+
+    switch (sections[0]) {
+      case ReportSection.SALES:
+        return this.salesSection(params, groupBy);
+      case ReportSection.ORDERS:
+        return this.ordersSection(params, groupBy);
+      case ReportSection.MENU:
+        return this.menuSection(params, query.page ?? 1, query.limit ?? 20);
+      case ReportSection.TABLES:
+        return this.tablesSection(params, query.page ?? 1, query.limit ?? 20);
+      case ReportSection.TEAM:
+        return this.teamSection(params, query.page ?? 1, query.limit ?? 20);
+      case ReportSection.RESERVATIONS:
+        return this.reservationsSection(params, groupBy);
+      default:
+        throw new BadRequestException({
+          code: 'REPORT_SECTION_NOT_SUPPORTED',
+          message: 'La sección solicitada no está disponible.',
+        });
+    }
+  }
+
+  private async salesSection(
+    params: AnalyticsRangeParameters,
+    groupBy: AnalyticsGroupBy,
+  ) {
+    const [summary, evolution] = await Promise.all([
+      this.analyticsReadService.getClosedAccountSummary(params),
+      this.analyticsReadService.getClosedAccountEvolution(params, groupBy),
+    ]);
+
     return {
-      byCurrency: rows.map((row) => ({
-        currencyCode: row.currencyCode,
-        totalMinor: this.minorString(row.totalMinor),
+      section: ReportSection.SALES,
+      from: params.from,
+      to: params.to,
+      groupBy,
+      timezone: params.timezone,
+      summary: {
+        closedAccounts: summary.closedAccountsCount,
+        byCurrency: summary.byCurrency.map((currency) => ({
+          currencyCode: currency.currencyCode,
+          totalMinor: currency.totalMinor,
+          averageTicketMinor: currency.averageTicketMinor,
+        })),
+      },
+      evolution: evolution.map((period) => ({
+        period: period.period,
+        closedAccounts: period.closedAccountsCount,
+        byCurrency: period.byCurrency.map((currency) => ({
+          currencyCode: currency.currencyCode,
+          totalMinor: currency.totalMinor,
+        })),
       })),
-      incompleteClosedAccountsCount,
     };
   }
 
-  private async orderStatistics(params: Record<string, string>) {
+  private async ordersSection(
+    params: AnalyticsRangeParameters,
+    groupBy: AnalyticsGroupBy,
+  ) {
+    const [summary, evolution] = await Promise.all([
+      this.orderStatistics(params),
+      this.orderEvolution(params, groupBy),
+    ]);
+
+    return {
+      section: ReportSection.ORDERS,
+      from: params.from,
+      to: params.to,
+      groupBy,
+      timezone: params.timezone,
+      summary: {
+        totalCreated: summary.total,
+        byServiceType: summary.byServiceType,
+        byKitchenStatus: summary.byKitchenStatus,
+      },
+      evolution: evolution.map((period) => ({
+        period: period.period,
+        ordersCreated: period.ordersCreated,
+      })),
+    };
+  }
+
+  private async menuSection(
+    params: AnalyticsRangeParameters,
+    page: number,
+    limit: number,
+  ) {
+    const rows = await this.dataSource
+      .getRepository(OrderItem)
+      .createQueryBuilder('item')
+      .innerJoin(Order, 'order', 'order.id = item.orderId')
+      .innerJoin(Account, 'account', 'account.id = item.accountId')
+      .select('item.productId', 'productId')
+      .addSelect('item.productName', 'productName')
+      .addSelect('item.currencyCode', 'currencyCode')
+      .addSelect('SUM(item.quantity)', 'quantity')
+      .addSelect('COUNT(DISTINCT item.orderId)', 'ordersCount')
+      .addSelect(
+        'SUM(CAST(item.unitPriceMinor AS numeric) * CAST(item.quantity AS numeric))',
+        'attributedTotalMinor',
+      )
+      .addSelect('COUNT(*) OVER ()', 'total')
+      .where('order.restaurantId = :restaurantId', params)
+      .andWhere('account.restaurantId = :restaurantId', params)
+      .andWhere('account.status = :status', { status: AccountStatus.CLOSED })
+      .andWhere(
+        'account.closedAt >= (CAST(:from AS date) AT TIME ZONE :timezone)',
+      )
+      .andWhere(
+        'account.closedAt < (CAST(:toExclusive AS date) AT TIME ZONE :timezone)',
+      )
+      .groupBy('item.productId')
+      .addGroupBy('item.productName')
+      .addGroupBy('item.currencyCode')
+      .orderBy('SUM(item.quantity)', 'DESC')
+      .addOrderBy('item.productId', 'ASC')
+      .addOrderBy('item.productName', 'ASC')
+      .addOrderBy('item.currencyCode', 'ASC')
+      .skip((page - 1) * limit)
+      .take(limit)
+      .getRawMany<MenuProductRow>();
+    const total = Number(rows[0]?.total ?? 0);
+    const totalPages = Math.ceil(total / limit);
+
+    return {
+      section: ReportSection.MENU,
+      from: params.from,
+      to: params.to,
+      timezone: params.timezone,
+      products: {
+        data: rows.map((row) => ({
+          productId: row.productId,
+          productName: row.productName,
+          quantity: Number(row.quantity),
+          ordersCount: Number(row.ordersCount),
+          attributedTotalMinor: String(row.attributedTotalMinor),
+          currencyCode: row.currencyCode,
+        })),
+        meta: {
+          page,
+          limit,
+          total,
+          totalPages,
+          hasNextPage: page < totalPages,
+          hasPreviousPage: page > 1,
+        },
+      },
+    };
+  }
+
+  private async tablesSection(
+    params: AnalyticsRangeParameters,
+    page: number,
+    limit: number,
+  ) {
+    const historicalQuery = this.dataSource
+      .getRepository(AccountLocation)
+      .createQueryBuilder('accountLocation')
+      .innerJoin(Account, 'account', 'account.id = accountLocation.accountId')
+      .innerJoin(
+        ServiceLocation,
+        'serviceLocation',
+        'serviceLocation.id = accountLocation.serviceLocationId',
+      )
+      .leftJoin(Floor, 'floor', 'floor.id = serviceLocation.floorId')
+      .where('account.restaurantId = :restaurantId', params)
+      .andWhere('serviceLocation.restaurantId = :restaurantId', params)
+      .andWhere('serviceLocation.type = :type', {
+        type: ServiceLocationType.TABLE,
+      })
+      .andWhere('account.status = :status', { status: AccountStatus.CLOSED })
+      .andWhere(
+        'account.closedAt >= (CAST(:from AS date) AT TIME ZONE :timezone)',
+      )
+      .andWhere(
+        'account.closedAt < (CAST(:toExclusive AS date) AT TIME ZONE :timezone)',
+      );
+    const [current, rows, totalRow] = await Promise.all([
+      this.analyticsReadService.getCurrentServiceOccupancy(params.restaurantId),
+      historicalQuery
+        .clone()
+        .select('serviceLocation.id', 'serviceLocationId')
+        .addSelect('serviceLocation.name', 'name')
+        .addSelect('floor.id', 'floorId')
+        .addSelect('floor.name', 'floorName')
+        .addSelect('COUNT(DISTINCT account.id)', 'closedAccounts')
+        .groupBy('serviceLocation.id')
+        .addGroupBy('serviceLocation.name')
+        .addGroupBy('floor.id')
+        .addGroupBy('floor.name')
+        .orderBy('COUNT(DISTINCT account.id)', 'DESC')
+        .addOrderBy('serviceLocation.id', 'ASC')
+        .skip((page - 1) * limit)
+        .take(limit)
+        .getRawMany<TableServiceRow>(),
+      historicalQuery
+        .clone()
+        .select('COUNT(DISTINCT serviceLocation.id)', 'total')
+        .getRawOne<{ total: string }>(),
+    ]);
+    const total = Number(totalRow?.total ?? 0);
+    const totalPages = Math.ceil(total / limit);
+
+    return {
+      section: ReportSection.TABLES,
+      from: params.from,
+      to: params.to,
+      timezone: params.timezone,
+      current,
+      servicesByTable: {
+        data: rows.map((row) => ({
+          serviceLocationId: row.serviceLocationId,
+          name: row.name,
+          floor:
+            row.floorId && row.floorName
+              ? { id: row.floorId, name: row.floorName }
+              : null,
+          closedAccounts: Number(row.closedAccounts),
+        })),
+        meta: {
+          page,
+          limit,
+          total,
+          totalPages,
+          hasNextPage: page < totalPages,
+          hasPreviousPage: page > 1,
+        },
+      },
+      limitations: ['No se registra duración histórica de ocupación por mesa.'],
+    };
+  }
+
+  private async teamSection(
+    params: AnalyticsRangeParameters,
+    page: number,
+    limit: number,
+  ) {
+    const employeeQuery = this.dataSource
+      .getRepository(Employee)
+      .createQueryBuilder('employee')
+      .where('employee.restaurantId = :restaurantId', params);
+    const [rows, total] = await Promise.all([
+      employeeQuery
+        .clone()
+        .leftJoin(
+          (subQuery) =>
+            subQuery
+              .select('order.createdBy', 'employee_id')
+              .addSelect('COUNT(order.id)', 'orders_created')
+              .from(Order, 'order')
+              .where('order.restaurantId = :restaurantId', params)
+              .andWhere('order.createdBy IS NOT NULL')
+              .andWhere(
+                'order.createdAt >= (CAST(:from AS date) AT TIME ZONE :timezone)',
+              )
+              .andWhere(
+                'order.createdAt < (CAST(:toExclusive AS date) AT TIME ZONE :timezone)',
+              )
+              .groupBy('order.createdBy'),
+          'order_metrics',
+          'order_metrics.employee_id = employee.id',
+        )
+        .leftJoin(
+          (subQuery) =>
+            subQuery
+              .select('account.openedBy', 'employee_id')
+              .addSelect('COUNT(account.id)', 'accounts_opened')
+              .from(Account, 'account')
+              .where('account.restaurantId = :restaurantId', params)
+              .andWhere('account.openedBy IS NOT NULL')
+              .andWhere(
+                'account.createdAt >= (CAST(:from AS date) AT TIME ZONE :timezone)',
+              )
+              .andWhere(
+                'account.createdAt < (CAST(:toExclusive AS date) AT TIME ZONE :timezone)',
+              )
+              .groupBy('account.openedBy'),
+          'opened_account_metrics',
+          'opened_account_metrics.employee_id = employee.id',
+        )
+        .leftJoin(
+          (subQuery) =>
+            subQuery
+              .select('account.closedBy', 'employee_id')
+              .addSelect('COUNT(account.id)', 'accounts_closed')
+              .from(Account, 'account')
+              .where('account.restaurantId = :restaurantId', params)
+              .andWhere('account.status = :status', {
+                status: AccountStatus.CLOSED,
+              })
+              .andWhere('account.closedBy IS NOT NULL')
+              .andWhere(
+                'account.closedAt >= (CAST(:from AS date) AT TIME ZONE :timezone)',
+              )
+              .andWhere(
+                'account.closedAt < (CAST(:toExclusive AS date) AT TIME ZONE :timezone)',
+              )
+              .groupBy('account.closedBy'),
+          'closed_account_metrics',
+          'closed_account_metrics.employee_id = employee.id',
+        )
+        .select('employee.id', 'employeeId')
+        .addSelect('employee.firstName', 'firstName')
+        .addSelect('employee.lastName', 'lastName')
+        .addSelect('employee.role', 'role')
+        .addSelect('employee.isActive', 'isActive')
+        .addSelect('COALESCE(order_metrics.orders_created, 0)', 'ordersCreated')
+        .addSelect(
+          'COALESCE(opened_account_metrics.accounts_opened, 0)',
+          'accountsOpened',
+        )
+        .addSelect(
+          'COALESCE(closed_account_metrics.accounts_closed, 0)',
+          'accountsClosed',
+        )
+        .orderBy('employee.lastName', 'ASC')
+        .addOrderBy('employee.firstName', 'ASC')
+        .addOrderBy('employee.id', 'ASC')
+        .skip((page - 1) * limit)
+        .take(limit)
+        .getRawMany<TeamEmployeeRow>(),
+      employeeQuery.clone().getCount(),
+    ]);
+    const totalPages = Math.ceil(total / limit);
+
+    return {
+      section: ReportSection.TEAM,
+      from: params.from,
+      to: params.to,
+      timezone: params.timezone,
+      employees: {
+        data: rows.map((row) => ({
+          employeeId: row.employeeId,
+          name: `${row.firstName} ${row.lastName}`.trim(),
+          role: row.role,
+          isActive: row.isActive,
+          ordersCreated: Number(row.ordersCreated ?? 0),
+          accountsOpened: Number(row.accountsOpened ?? 0),
+          accountsClosed: Number(row.accountsClosed ?? 0),
+        })),
+        meta: {
+          page,
+          limit,
+          total,
+          totalPages,
+          hasNextPage: page < totalPages,
+          hasPreviousPage: page > 1,
+        },
+      },
+      limitations: [
+        'Las operaciones realizadas por el Owner o por clientes QR no se atribuyen a empleados.',
+        'No existe historial completo de actividad de cocina.',
+      ],
+    };
+  }
+
+  private async reservationsSection(
+    params: AnalyticsRangeParameters,
+    groupBy: AnalyticsGroupBy,
+  ) {
+    const [summary, evolution] = await Promise.all([
+      this.reservationReportSummary(params),
+      this.reservationReportEvolution(params, groupBy),
+    ]);
+
+    return {
+      section: ReportSection.RESERVATIONS,
+      from: params.from,
+      to: params.to,
+      groupBy,
+      timezone: params.timezone,
+      summary: {
+        total: summary.total,
+        byStatus: summary.byStatus,
+        cancellationRate: this.reservationRate(
+          summary.byStatus[ReservationStatus.CANCELLED],
+          summary.total,
+        ),
+        noShowRate: this.reservationRate(
+          summary.byStatus[ReservationStatus.NO_SHOW],
+          summary.total,
+        ),
+        averagePartySize: summary.averagePartySize,
+      },
+      evolution,
+      limitations: [
+        'El desglose refleja el estado actual de las reservas programadas en el período, no un historial de transiciones.',
+        'Las tasas incluyen todas las reservas del período, incluso pendientes, confirmadas o futuras.',
+      ],
+    };
+  }
+
+  private async reservationReportSummary(params: AnalyticsRangeParameters) {
+    const row = await this.dataSource
+      .getRepository(Reservation)
+      .createQueryBuilder('reservation')
+      .select('COUNT(DISTINCT reservation.id)', 'total')
+      .addSelect(
+        "COUNT(DISTINCT reservation.id) FILTER (WHERE reservation.status = 'PENDING')",
+        'pending',
+      )
+      .addSelect(
+        "COUNT(DISTINCT reservation.id) FILTER (WHERE reservation.status = 'CONFIRMED')",
+        'confirmed',
+      )
+      .addSelect(
+        "COUNT(DISTINCT reservation.id) FILTER (WHERE reservation.status = 'SEATED')",
+        'seated',
+      )
+      .addSelect(
+        "COUNT(DISTINCT reservation.id) FILTER (WHERE reservation.status = 'CANCELLED')",
+        'cancelled',
+      )
+      .addSelect(
+        "COUNT(DISTINCT reservation.id) FILTER (WHERE reservation.status = 'COMPLETED')",
+        'completed',
+      )
+      .addSelect(
+        "COUNT(DISTINCT reservation.id) FILTER (WHERE reservation.status = 'NO_SHOW')",
+        'noShow',
+      )
+      .addSelect(
+        'AVG(CAST(reservation.partySize AS numeric))',
+        'averagePartySize',
+      )
+      .where('reservation.restaurantId = :restaurantId', params)
+      .andWhere('reservation.deletedAt IS NULL')
+      .andWhere(
+        'reservation.startAt >= (CAST(:from AS date) AT TIME ZONE :timezone)',
+      )
+      .andWhere(
+        'reservation.startAt < (CAST(:toExclusive AS date) AT TIME ZONE :timezone)',
+      )
+      .getRawOne<ReservationSummaryRow>();
+
+    const byStatus = this.reservationStatusCounts({
+      [ReservationStatus.PENDING]: Number(row?.pending ?? 0),
+      [ReservationStatus.CONFIRMED]: Number(row?.confirmed ?? 0),
+      [ReservationStatus.SEATED]: Number(row?.seated ?? 0),
+      [ReservationStatus.CANCELLED]: Number(row?.cancelled ?? 0),
+      [ReservationStatus.COMPLETED]: Number(row?.completed ?? 0),
+      [ReservationStatus.NO_SHOW]: Number(row?.noShow ?? 0),
+    });
+
+    return {
+      total: Number(row?.total ?? 0),
+      byStatus,
+      averagePartySize: Number(row?.averagePartySize ?? 0),
+    };
+  }
+
+  private async reservationReportEvolution(
+    params: AnalyticsRangeParameters,
+    groupBy: AnalyticsGroupBy,
+  ) {
+    const periodExpression = `to_char(date_trunc('${groupBy}', timezone(:timezone, reservation.startAt)), 'YYYY-MM-DD')`;
+    const rows = await this.dataSource
+      .getRepository(Reservation)
+      .createQueryBuilder('reservation')
+      .select(periodExpression, 'period')
+      .addSelect('reservation.status', 'status')
+      .addSelect('COUNT(DISTINCT reservation.id)', 'total')
+      .where('reservation.restaurantId = :restaurantId', params)
+      .andWhere('reservation.deletedAt IS NULL')
+      .andWhere(
+        'reservation.startAt >= (CAST(:from AS date) AT TIME ZONE :timezone)',
+      )
+      .andWhere(
+        'reservation.startAt < (CAST(:toExclusive AS date) AT TIME ZONE :timezone)',
+      )
+      .groupBy(periodExpression)
+      .addGroupBy('reservation.status')
+      .getRawMany<ReservationEvolutionRow>();
+    const countsByPeriod = new Map<string, Map<ReservationStatus, number>>();
+
+    for (const row of rows) {
+      const counts = countsByPeriod.get(row.period) ?? new Map();
+      counts.set(row.status, Number(row.total));
+      countsByPeriod.set(row.period, counts);
+    }
+
+    return this.analyticsReadService.periods(params, groupBy).map((period) => {
+      const counts = countsByPeriod.get(period) ?? new Map();
+      const byStatus = this.reservationStatusCounts({
+        [ReservationStatus.PENDING]: counts.get(ReservationStatus.PENDING) ?? 0,
+        [ReservationStatus.CONFIRMED]:
+          counts.get(ReservationStatus.CONFIRMED) ?? 0,
+        [ReservationStatus.SEATED]: counts.get(ReservationStatus.SEATED) ?? 0,
+        [ReservationStatus.CANCELLED]:
+          counts.get(ReservationStatus.CANCELLED) ?? 0,
+        [ReservationStatus.COMPLETED]:
+          counts.get(ReservationStatus.COMPLETED) ?? 0,
+        [ReservationStatus.NO_SHOW]: counts.get(ReservationStatus.NO_SHOW) ?? 0,
+      });
+
+      return {
+        period,
+        total: Object.values(byStatus).reduce(
+          (total, count) => total + count,
+          0,
+        ),
+        byStatus,
+      };
+    });
+  }
+
+  private reservationStatusCounts(values: Record<ReservationStatus, number>) {
+    return {
+      [ReservationStatus.PENDING]: values[ReservationStatus.PENDING],
+      [ReservationStatus.CONFIRMED]: values[ReservationStatus.CONFIRMED],
+      [ReservationStatus.SEATED]: values[ReservationStatus.SEATED],
+      [ReservationStatus.CANCELLED]: values[ReservationStatus.CANCELLED],
+      [ReservationStatus.COMPLETED]: values[ReservationStatus.COMPLETED],
+      [ReservationStatus.NO_SHOW]: values[ReservationStatus.NO_SHOW],
+    };
+  }
+
+  private reservationRate(count: number, total: number) {
+    if (!total) return 0;
+
+    return Number(((count / total) * 100).toFixed(2));
+  }
+
+  private async orderStatistics(params: AnalyticsRangeParameters) {
     const row = await this.dataSource
       .getRepository(Order)
       .createQueryBuilder('order')
@@ -181,7 +751,7 @@ export class ReportsService {
     };
   }
 
-  private async topProducts(params: Record<string, string>) {
+  private async topProducts(params: AnalyticsRangeParameters) {
     const rows = await this.dataSource
       .getRepository(OrderItem)
       .createQueryBuilder('item')
@@ -216,7 +786,7 @@ export class ReportsService {
     }));
   }
 
-  private async reservationStatistics(params: Record<string, string>) {
+  private async reservationStatistics(params: AnalyticsRangeParameters) {
     const rows = await this.dataSource
       .getRepository(Reservation)
       .createQueryBuilder('reservation')
@@ -250,85 +820,57 @@ export class ReportsService {
   }
 
   private async evolution(
-    params: Record<string, string>,
-    groupBy: GroupBy,
-    range: { from: string; to: string; toExclusive: string },
+    params: AnalyticsRangeParameters,
+    groupBy: AnalyticsGroupBy,
+  ) {
+    const [ordersEvolution, consumptionEvolution] = await Promise.all([
+      this.orderEvolution(params, groupBy),
+      this.analyticsReadService.getClosedAccountEvolution(params, groupBy),
+    ]);
+    const ordersByPeriod = new Map(
+      ordersEvolution.map((period) => [period.period, period.ordersCreated]),
+    );
+    return consumptionEvolution.map((consumption) => {
+      return {
+        period: consumption.period,
+        ordersCount: ordersByPeriod.get(consumption.period) ?? 0,
+        consumptionByCurrency: consumption.byCurrency.map((currency) => ({
+          currencyCode: currency.currencyCode,
+          totalMinor: currency.totalMinor,
+        })),
+      };
+    });
+  }
+
+  private async orderEvolution(
+    params: AnalyticsRangeParameters,
+    groupBy: AnalyticsGroupBy,
   ) {
     const truncation =
       groupBy === 'day' ? 'day' : groupBy === 'week' ? 'week' : 'month';
     const periodExpression = `to_char(date_trunc('${truncation}', timezone(:timezone, %s)), 'YYYY-MM-DD')`;
-    const [orderRows, consumptionRows] = await Promise.all([
-      this.dataSource
-        .getRepository(Order)
-        .createQueryBuilder('order')
-        .select(periodExpression.replace('%s', 'order.createdAt'), 'period')
-        .addSelect('COUNT(order.id)', 'ordersCount')
-        .where('order.restaurantId = :restaurantId', params)
-        .andWhere(
-          'order.createdAt >= (CAST(:from AS date) AT TIME ZONE :timezone)',
-        )
-        .andWhere(
-          'order.createdAt < (CAST(:toExclusive AS date) AT TIME ZONE :timezone)',
-        )
-        .groupBy(periodExpression.replace('%s', 'order.createdAt'))
-        .getRawMany<{ period: string; ordersCount: string }>(),
-      this.dataSource
-        .getRepository(Account)
-        .createQueryBuilder('account')
-        .select(periodExpression.replace('%s', 'account.closedAt'), 'period')
-        .addSelect('account.finalCurrencyCode', 'currencyCode')
-        .addSelect(
-          'SUM(CAST(account.finalTotalMinor AS numeric))',
-          'totalMinor',
-        )
-        .where('account.restaurantId = :restaurantId', params)
-        .andWhere('account.status = :status', { status: AccountStatus.CLOSED })
-        .andWhere('account.finalTotalMinor IS NOT NULL')
-        .andWhere('account.finalCurrencyCode IS NOT NULL')
-        .andWhere(
-          'account.closedAt >= (CAST(:from AS date) AT TIME ZONE :timezone)',
-        )
-        .andWhere(
-          'account.closedAt < (CAST(:toExclusive AS date) AT TIME ZONE :timezone)',
-        )
-        .groupBy(periodExpression.replace('%s', 'account.closedAt'))
-        .addGroupBy('account.finalCurrencyCode')
-        .getRawMany<{
-          period: string;
-          currencyCode: string;
-          totalMinor: string;
-        }>(),
-    ]);
-    const ordersByPeriod = new Map(
-      orderRows.map((row) => [row.period, Number(row.ordersCount)]),
+    const rows = await this.dataSource
+      .getRepository(Order)
+      .createQueryBuilder('order')
+      .select(periodExpression.replace('%s', 'order.createdAt'), 'period')
+      .addSelect('COUNT(order.id)', 'ordersCount')
+      .where('order.restaurantId = :restaurantId', params)
+      .andWhere(
+        'order.createdAt >= (CAST(:from AS date) AT TIME ZONE :timezone)',
+      )
+      .andWhere(
+        'order.createdAt < (CAST(:toExclusive AS date) AT TIME ZONE :timezone)',
+      )
+      .groupBy(periodExpression.replace('%s', 'order.createdAt'))
+      .getRawMany<{ period: string; ordersCount: string }>();
+    const countsByPeriod = new Map(
+      rows.map((row) => [row.period, Number(row.ordersCount)]),
     );
-    const currencyRowsByPeriod = new Map<string, CurrencyTotal[]>();
-    const currencies = new Set<string>();
-    for (const row of consumptionRows) {
-      currencies.add(row.currencyCode);
-      const values = currencyRowsByPeriod.get(row.period) ?? [];
-      values.push({
-        currencyCode: row.currencyCode,
-        totalMinor: this.minorString(row.totalMinor),
-      });
-      currencyRowsByPeriod.set(row.period, values);
-    }
-    return this.periods(range, groupBy).map((period) => {
-      const totals = new Map(
-        (currencyRowsByPeriod.get(period) ?? []).map((row) => [
-          row.currencyCode,
-          row.totalMinor,
-        ]),
-      );
-      return {
-        period,
-        ordersCount: ordersByPeriod.get(period) ?? 0,
-        consumptionByCurrency: [...currencies].sort().map((currencyCode) => ({
-          currencyCode,
-          totalMinor: totals.get(currencyCode) ?? '0',
-        })),
-      };
-    });
+
+    return this.analyticsReadService.periods(params, groupBy).map((period) => ({
+      period,
+      ordersCreated: countsByPeriod.get(period) ?? 0,
+    }));
   }
 
   private async currentIndicators(
@@ -427,104 +969,5 @@ export class ReportsService {
       },
       upcomingConfirmedReservations: upcomingReservations,
     };
-  }
-
-  private resolveRange(
-    from: string | undefined,
-    to: string | undefined,
-    timezone: string,
-  ) {
-    const today = this.localToday(timezone);
-    const resolvedTo = to ?? today;
-    const resolvedFrom = from ?? this.addDays(today, -6);
-    this.assertDate(resolvedFrom);
-    this.assertDate(resolvedTo);
-    if (resolvedFrom > resolvedTo) {
-      throw new BadRequestException({
-        code: 'REPORT_DATE_RANGE_INVALID',
-        message: 'from no puede ser posterior a to.',
-      });
-    }
-    return {
-      from: resolvedFrom,
-      to: resolvedTo,
-      toExclusive: this.addDays(resolvedTo, 1),
-    };
-  }
-
-  private localToday(timezone: string) {
-    const values = new Intl.DateTimeFormat('en-CA', {
-      timeZone: timezone,
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-    }).formatToParts(new Date());
-    const value = (type: string) =>
-      values.find((part) => part.type === type)!.value;
-    return `${value('year')}-${value('month')}-${value('day')}`;
-  }
-
-  private assertDate(value: string) {
-    const [year, month, day] = value.split('-').map(Number);
-    const date = new Date(Date.UTC(year, month - 1, day));
-    if (
-      date.getUTCFullYear() !== year ||
-      date.getUTCMonth() !== month - 1 ||
-      date.getUTCDate() !== day
-    ) {
-      throw new BadRequestException({
-        code: 'REPORT_DATE_INVALID',
-        message: 'Las fechas deben ser YYYY-MM-DD válidas.',
-      });
-    }
-  }
-
-  private addDays(value: string, days: number) {
-    const [year, month, day] = value.split('-').map(Number);
-    return new Date(Date.UTC(year, month - 1, day + days))
-      .toISOString()
-      .slice(0, 10);
-  }
-
-  private periods(range: { from: string; to: string }, groupBy: GroupBy) {
-    const start = this.periodStart(range.from, groupBy);
-    const end = this.periodStart(range.to, groupBy);
-    const periods: string[] = [];
-    for (
-      let current = start;
-      current <= end;
-      current = this.nextPeriod(current, groupBy)
-    ) {
-      periods.push(current);
-    }
-    return periods;
-  }
-
-  private periodStart(value: string, groupBy: GroupBy) {
-    const [year, month, day] = value.split('-').map(Number);
-    if (groupBy === 'day') return value;
-    if (groupBy === 'month')
-      return `${year}-${String(month).padStart(2, '0')}-01`;
-    const date = new Date(Date.UTC(year, month - 1, day));
-    const mondayOffset = (date.getUTCDay() + 6) % 7;
-    return this.addDays(value, -mondayOffset);
-  }
-
-  private nextPeriod(value: string, groupBy: GroupBy) {
-    if (groupBy === 'day') return this.addDays(value, 1);
-    if (groupBy === 'week') return this.addDays(value, 7);
-    const [year, month] = value.split('-').map(Number);
-    return new Date(Date.UTC(year, month, 1)).toISOString().slice(0, 10);
-  }
-
-  private minorString(value: string | number) {
-    const normalized = String(value);
-    if (!/^-?\d+$/.test(normalized)) {
-      throw new BadRequestException({
-        code: 'REPORT_TOTAL_INVALID',
-        message: 'Se encontró un importe histórico inválido.',
-      });
-    }
-    return normalized;
   }
 }

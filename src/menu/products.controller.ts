@@ -16,19 +16,22 @@ import {
 import { FileInterceptor } from '@nestjs/platform-express';
 import { Restaurant } from '../restaurants/entities/restaurant.entity.js';
 import { User } from '../auth/entities/user.entity.js';
+import { EmployeeRole } from '../employees/entities/employee.entity.js';
+import { StaffRoles } from '../employees/guards/staff-roles.guard.js';
 import { CreateProductDto } from './dto/create-product.dto.js';
 import { ListProductsDto } from './dto/list-products.dto.js';
 import { UpdateProductDto } from './dto/update-product.dto.js';
 import { PermanentDeleteProductDto } from './dto/permanent-delete-product.dto.js';
 import { MenuService } from './menu.service.js';
-import { MenuReadAccessGuard } from './menu-read-access.guard.js';
+import { OwnerGuestOrWaiterMenuReadGuard } from './menu.controller.js';
 type RestaurantRequest = {
   user?: User;
   restaurant?: Restaurant;
   menuGuest?: boolean;
 };
 @Controller('menu/products')
-@UseGuards(MenuReadAccessGuard)
+@StaffRoles(EmployeeRole.WAITER)
+@UseGuards(OwnerGuestOrWaiterMenuReadGuard)
 export class ProductsController {
   constructor(private readonly menuService: MenuService) {}
   @Get() list(

@@ -110,6 +110,9 @@ export class OrdersAccessGuard implements CanActivate {
         if (
           (isAccounts && employee.role !== EmployeeRole.WAITER) ||
           (isOrders &&
+            employee.role === EmployeeRole.WAITER &&
+            request.method === 'PATCH') ||
+          (isOrders &&
             employee.role === EmployeeRole.KITCHEN &&
             request.method !== 'GET' &&
             !kitchenWrite) ||

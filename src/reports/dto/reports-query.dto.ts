@@ -1,5 +1,34 @@
-import { Transform } from 'class-transformer';
-import { IsBoolean, IsIn, IsOptional, Matches } from 'class-validator';
+import { Transform, Type } from 'class-transformer';
+import {
+  ArrayNotEmpty,
+  ArrayUnique,
+  IsArray,
+  IsBoolean,
+  IsInt,
+  IsIn,
+  IsOptional,
+  Max,
+  Min,
+  Matches,
+} from 'class-validator';
+
+export enum ReportSection {
+  SALES = 'sales',
+  ORDERS = 'orders',
+  MENU = 'menu',
+  TABLES = 'tables',
+  RESERVATIONS = 'reservations',
+  TEAM = 'team',
+}
+
+const SUPPORTED_REPORT_SECTIONS = [
+  ReportSection.SALES,
+  ReportSection.ORDERS,
+  ReportSection.MENU,
+  ReportSection.TABLES,
+  ReportSection.TEAM,
+  ReportSection.RESERVATIONS,
+] as const;
 
 export class ReportsQueryDto {
   @IsOptional()
@@ -20,4 +49,25 @@ export class ReportsQueryDto {
   )
   @IsBoolean()
   includeCurrent?: boolean;
+
+  @IsOptional()
+  @Transform(({ value }) => (typeof value === 'string' ? [value] : value))
+  @IsArray()
+  @ArrayNotEmpty()
+  @ArrayUnique()
+  @IsIn(SUPPORTED_REPORT_SECTIONS, { each: true })
+  sections?: ReportSection[];
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  page?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(100)
+  limit?: number;
 }

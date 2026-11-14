@@ -59,8 +59,15 @@ export class EmployeesController {
         email: employee.email,
         role: employee.role,
         isActive: employee.isActive,
+        createdAt: employee.createdAt,
+        updatedAt: employee.updatedAt,
       },
-      restaurant: { id: restaurant.id, name: restaurant.name },
+      restaurant: {
+        id: restaurant.id,
+        name: restaurant.name,
+        currencyCode: restaurant.currencyCode,
+        timezone: restaurant.timezone,
+      },
     };
   }
 

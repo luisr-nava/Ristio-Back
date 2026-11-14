@@ -1,29 +1,38 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
-import { DataSource, IsNull } from 'typeorm';
+import { DataSource } from 'typeorm';
 import { envs } from '../config/envs.js';
 import { Account, AccountStatus } from '../orders/entities/account.entity.js';
 import { OrdersService } from '../orders/orders.service.js';
-import { Floor } from '../floors/entities/floor.entity.js';
-import {
-  ServiceLocation,
-  ServiceLocationType,
-} from '../service-locations/entities/service-location.entity.js';
+import { GuestIdempotencyOperation } from '../idempotency/entities/guest-idempotency-key.entity.js';
+import { IdempotencyService } from '../idempotency/idempotency.service.js';
+import { QrAccessService } from './qr-access.service.js';
+
+type GuestSessionPayload = {
+  type: 'GUEST';
+  accountId: string;
+  restaurantId: string;
+  serviceLocationId: string;
+};
 @Injectable()
 export class GuestSessionsService {
   constructor(
     private readonly ds: DataSource,
     private readonly orders: OrdersService,
     private readonly jwt: JwtService,
+    private readonly qrAccessService: QrAccessService,
+    private readonly idempotencyService: IdempotencyService,
   ) {}
   async create(
     dto: { qrToken: string; customerReference?: string },
     authorization?: string,
+    idempotencyKey?: string,
   ) {
+    const { table } = await this.qrAccessService.resolveTable(dto.qrToken);
     const token = authorization?.replace(/^Bearer\s+/, '');
     if (token) {
       try {
-        const p = await this.jwt.verifyAsync<any>(token, {
+        const p = await this.jwt.verifyAsync<GuestSessionPayload>(token, {
           secret: envs.jwtSecret,
         });
         if (p.type === 'GUEST') {
@@ -32,29 +41,45 @@ export class GuestSessionsService {
             restaurantId: p.restaurantId,
             status: AccountStatus.OPEN,
           });
-          if (a)
-            return this.response(a.id, p.restaurantId, p.serviceLocationId, '');
+          if (
+            a &&
+            p.restaurantId === table.restaurantId &&
+            p.serviceLocationId === table.id
+          ) {
+            return this.response(
+              a.id,
+              p.restaurantId,
+              p.serviceLocationId,
+              table.name,
+            );
+          }
         }
       } catch {}
     }
-    const table = await this.ds.getRepository(ServiceLocation).findOne({
-      where: {
-        qrToken: dto.qrToken,
-        type: ServiceLocationType.TABLE,
-        deletedAt: IsNull(),
-        isEnabled: true,
+    const account = await this.idempotencyService.execute(
+      {
+        operation: GuestIdempotencyOperation.SESSION,
+        restaurantId: table.restaurantId,
+        scopeId: table.id,
+        key: idempotencyKey,
+        payload: {
+          qrToken: dto.qrToken,
+          customerReference: dto.customerReference ?? null,
+        },
       },
-      relations: { floor: true },
-    });
-    if (!table || !table.floor || table.floor.deletedAt)
-      throw new NotFoundException({
-        code: 'QR_TABLE_NOT_FOUND',
-        message: 'Código QR no válido.',
-      });
-    const account = await this.orders.createGuestTableAccount(
-      table.restaurantId,
-      table.id,
-      dto.customerReference,
+      (manager) =>
+        this.orders.createGuestTableAccountInTransaction(
+          manager,
+          table.restaurantId,
+          table.id,
+          dto.customerReference,
+        ),
+      (manager, accountId) =>
+        manager.getRepository(Account).findOneBy({
+          id: accountId,
+          restaurantId: table.restaurantId,
+          status: AccountStatus.OPEN,
+        }),
     );
     return this.response(account.id, table.restaurantId, table.id, table.name);
   }
