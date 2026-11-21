@@ -25,6 +25,7 @@ import {
   ListEmployeesDto,
   UpdateEmployeeDto,
 } from './dto/employee.dto.js';
+import { UpdateEmployeeShiftsDto } from './dto/employee-shifts.dto.js';
 import { EmployeesService } from './employees.service.js';
 import { StaffJwtGuard } from './guards/staff-jwt.guard.js';
 
@@ -96,6 +97,25 @@ export class EmployeesController {
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
   ) {
     return this.s.one(r.restaurant.id, id);
+  }
+
+  @UseGuards(JwtAuthGuard, OnboardingCompletedGuard, RestaurantOwnerGuard)
+  @Get(':id/shifts')
+  shifts(
+    @Req() r: any,
+    @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
+  ) {
+    return this.s.shifts(r.restaurant.id, id);
+  }
+
+  @UseGuards(JwtAuthGuard, OnboardingCompletedGuard, RestaurantOwnerGuard)
+  @Patch(':id/shifts')
+  updateShifts(
+    @Req() r: any,
+    @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
+    @Body() d: UpdateEmployeeShiftsDto,
+  ) {
+    return this.s.updateShifts(r.restaurant.id, id, d);
   }
 
   @UseGuards(JwtAuthGuard, OnboardingCompletedGuard, RestaurantOwnerGuard)

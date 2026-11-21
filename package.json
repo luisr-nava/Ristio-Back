@@ -39,6 +39,7 @@
     "class-validator": "^0.15.1",
     "cloudinary": "^2.11.0",
     "cookie-parser": "^1.4.7",
+    "countries-and-timezones": "^3.11.0",
     "google-auth-library": "^11.3.2",
     "iso-3166-1": "^2.1.1",
     "joi": "^18.3.1",

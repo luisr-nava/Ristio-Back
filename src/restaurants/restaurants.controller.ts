@@ -2,6 +2,9 @@ import {
   Body,
   Controller,
   Get,
+  HttpCode,
+  HttpStatus,
+  Logger,
   Patch,
   Post,
   Req,
@@ -18,10 +21,17 @@ import { CreateRestaurantDto } from './dto/create-restaurant.dto.js';
 import { UpdateRestaurantDto } from './dto/update-restaurant.dto.js';
 import { RestaurantsService } from './restaurants.service.js';
 import { Restaurant } from './entities/restaurant.entity.js';
+import { ResetRestaurantDataDto } from './dto/reset-restaurant-data.dto.js';
+import { RealtimeService } from '../realtime/realtime.service.js';
 
 @Controller('restaurants')
 export class RestaurantsController {
-  constructor(private readonly restaurantsService: RestaurantsService) {}
+  private readonly logger = new Logger(RestaurantsController.name);
+
+  constructor(
+    private readonly restaurantsService: RestaurantsService,
+    private readonly realtime: RealtimeService,
+  ) {}
 
   @Post()
   @UseGuards(JwtAuthGuard)
@@ -77,5 +87,28 @@ export class RestaurantsController {
       image,
       request.restaurant,
     );
+  }
+
+  @Post('me/reset-data')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @UseGuards(JwtAuthGuard, OnboardingCompletedGuard, RestaurantOwnerGuard)
+  async resetMineData(
+    @Req() request: { user: User; restaurant: Restaurant },
+    @Body() dto: ResetRestaurantDataDto,
+  ) {
+    await this.restaurantsService.resetDataForOwner(
+      request.user.id,
+      request.restaurant.id,
+      dto,
+    );
+    try {
+      this.realtime.disconnectRestaurantStaffAndGuests(request.restaurant.id);
+    } catch (error) {
+      const details = error instanceof Error ? error.stack : String(error);
+      this.logger.error(
+        `Los datos del restaurante ${request.restaurant.id} se limpiaron, pero no se pudieron desconectar todas las sesiones en tiempo real.`,
+        details,
+      );
+    }
   }
 }

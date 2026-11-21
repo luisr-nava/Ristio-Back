@@ -17,6 +17,8 @@ import { CreateTableGroupDto } from './dto/create-table-group.dto.js';
 import { MoveTableGroupDto } from './dto/move-table-group.dto.js';
 import { TableGroupsService } from './table-groups.service.js';
 import { REALTIME_EVENTS, RealtimeService } from '../realtime/realtime.service.js';
+import { Optional } from '@nestjs/common';
+import { FloorsService } from '../floors/floors.service.js';
 
 @Controller('table-groups')
 @UseGuards(JwtAuthGuard, OnboardingCompletedGuard, RestaurantOwnerGuard)
@@ -24,6 +26,7 @@ export class TableGroupsController {
   constructor(
     private readonly tableGroupsService: TableGroupsService,
     private readonly realtime: RealtimeService,
+    @Optional() private readonly floors?: FloorsService,
   ) {}
 
   @Post()
@@ -36,7 +39,12 @@ export class TableGroupsController {
       request.user.id,
       dto,
     );
-    this.realtime.emitToRestaurant(request.restaurant.id, REALTIME_EVENTS.TABLE_UPDATED, {});
+    const floor = await this.getFloorSnapshot(request.restaurant.id, result.floorId);
+    this.realtime.emitToRestaurant(request.restaurant.id, REALTIME_EVENTS.TABLE_UPDATED, {
+      action: 'group-created',
+      group: result,
+      floor,
+    });
     return result;
   }
 
@@ -51,7 +59,12 @@ export class TableGroupsController {
       id,
       dto,
     );
-    this.realtime.emitToRestaurant(request.restaurant.id, REALTIME_EVENTS.TABLE_UPDATED, {});
+    const floor = await this.getFloorSnapshot(request.restaurant.id, result.floorId);
+    this.realtime.emitToRestaurant(request.restaurant.id, REALTIME_EVENTS.TABLE_UPDATED, {
+      action: 'group-updated',
+      group: result,
+      floor,
+    });
     return result;
   }
 
@@ -67,7 +80,12 @@ export class TableGroupsController {
       dto.deltaX,
       dto.deltaY,
     );
-    this.realtime.emitToRestaurant(request.restaurant.id, REALTIME_EVENTS.TABLE_UPDATED, {});
+    const floor = await this.getFloorSnapshot(request.restaurant.id, result.floorId);
+    this.realtime.emitToRestaurant(request.restaurant.id, REALTIME_EVENTS.TABLE_UPDATED, {
+      action: 'group-moved',
+      group: result,
+      floor,
+    });
     return result;
   }
 
@@ -81,7 +99,19 @@ export class TableGroupsController {
       request.user.id,
       id,
     );
-    this.realtime.emitToRestaurant(request.restaurant.id, REALTIME_EVENTS.TABLE_UPDATED, {});
+    this.realtime.emitToRestaurant(request.restaurant.id, REALTIME_EVENTS.TABLE_UPDATED, {
+      action: 'group-dissolved',
+      group: result,
+    });
     return result;
+  }
+
+  private async getFloorSnapshot(restaurantId: string, floorId?: string) {
+    if (!this.floors || !floorId) return null;
+    try {
+      return await this.floors.getById(restaurantId, floorId);
+    } catch {
+      return null;
+    }
   }
 }

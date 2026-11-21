@@ -6,6 +6,8 @@ import {
   Patch,
   Param,
   Delete,
+  HttpCode,
+  HttpStatus,
   Req,
   Res,
   UseGuards,
@@ -24,10 +26,19 @@ import { ChangePasswordDto } from './dto/change-password.dto.js';
 import { UpdateAuthenticatedProfileDto } from './dto/update-authenticated-profile.dto.js';
 import { User } from './entities/user.entity.js';
 import { JwtAuthGuard } from './guards/jwt-auth.guard.js';
+import { DeleteAccountDto } from './dto/delete-account.dto.js';
+import { RequestDestructiveActionOtpDto } from './dto/request-destructive-action-otp.dto.js';
+import { RealtimeService } from '../realtime/realtime.service.js';
+import { Logger } from '@nestjs/common';
 
 @Controller('auth')
 export class AuthController {
-  constructor(private readonly authService: AuthService) {}
+  private readonly logger = new Logger(AuthController.name);
+
+  constructor(
+    private readonly authService: AuthService,
+    private readonly realtime: RealtimeService,
+  ) {}
 
   @Post('register')
   create(@Body() createUserDto: CreateUserDto) {
@@ -52,6 +63,18 @@ export class AuthController {
     return this.authService.getAuthenticatedSession(request.user);
   }
 
+  @Post('destructive-actions/otp')
+  @UseGuards(JwtAuthGuard)
+  requestDestructiveActionOtp(
+    @Req() request: { user: User },
+    @Body() dto: RequestDestructiveActionOtpDto,
+  ) {
+    return this.authService.requestDestructiveActionOtp(
+      request.user.id,
+      dto.action,
+    );
+  }
+
   @Patch('me')
   @UseGuards(JwtAuthGuard)
   updateAuthenticatedProfile(
@@ -62,6 +85,33 @@ export class AuthController {
       request.user.id,
       updateProfileDto,
     );
+  }
+
+  @Delete('me')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @UseGuards(JwtAuthGuard)
+  async deleteMyAccount(
+    @Req() request: { user: User },
+    @Body() dto: DeleteAccountDto,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    const { restaurantId } = await this.authService.deleteAuthenticatedAccount(
+      request.user.id,
+      dto,
+    );
+    this.authService.clearRefreshCookie(response);
+
+    if (restaurantId) {
+      try {
+        this.realtime.disconnectRestaurantConnections(restaurantId);
+      } catch (error) {
+        const details = error instanceof Error ? error.stack : String(error);
+        this.logger.error(
+          `La cuenta se eliminó, pero no se pudieron desconectar todas las sesiones en tiempo real del restaurante ${restaurantId}.`,
+          details,
+        );
+      }
+    }
   }
 
   @Patch('me/password')

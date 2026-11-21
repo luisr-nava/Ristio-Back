@@ -9,12 +9,18 @@ import {
 } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { InjectRepository } from '@nestjs/typeorm';
+import countriesAndTimezones from 'countries-and-timezones';
 import { DataSource, Repository } from 'typeorm';
 import { AuthService } from '../auth/auth.service.js';
+import { DestructiveAction } from '../auth/entities/destructive-action-otp.entity.js';
 import { User } from '../auth/entities/user.entity.js';
 import { Account } from '../orders/entities/account.entity.js';
 import { Order } from '../orders/entities/order.entity.js';
 import { CreateRestaurantDto } from './dto/create-restaurant.dto.js';
+import {
+  RESET_RESTAURANT_DATA_CONFIRMATION,
+  ResetRestaurantDataDto,
+} from './dto/reset-restaurant-data.dto.js';
 import { UpdateRestaurantDto } from './dto/update-restaurant.dto.js';
 import {
   CloudinaryService,
@@ -26,6 +32,7 @@ import {
   Restaurant,
 } from './entities/restaurant.entity.js';
 import { MenuService } from '../menu/menu.service.js';
+import { RestaurantDataCleanupService } from './restaurant-data-cleanup.service.js';
 
 @Injectable()
 export class RestaurantsService {
@@ -36,6 +43,7 @@ export class RestaurantsService {
     private readonly authService: AuthService,
     private readonly cloudinaryService: CloudinaryService,
     private readonly menuService: MenuService,
+    private readonly restaurantDataCleanup: RestaurantDataCleanupService,
   ) {}
 
   async createForOwner(
@@ -44,8 +52,8 @@ export class RestaurantsService {
     image?: { buffer: Buffer; size: number },
   ) {
     await this.assertOwnerCanCreateRestaurant(ownerId);
-    this.validateTimezone(dto.timezone);
     this.validateImage(image);
+    const timezone = this.getDefaultTimezone(dto.country);
 
     const restaurantId = randomUUID();
     let uploadedImage: UploadedRestaurantImage | null = null;
@@ -87,11 +95,12 @@ export class RestaurantsService {
         const savedRestaurant = await restaurantRepository.save(
           restaurantRepository.create({
             id: restaurantId,
+            employeeLoginUuid: randomUUID(),
             ownerId,
             name: dto.restaurantName,
             countryCode: dto.country,
             currencyCode: dto.currency,
-            timezone: dto.timezone,
+            timezone,
             address: dto.address,
             phone: dto.phone,
             businessEmail: dto.businessEmail,
@@ -138,6 +147,52 @@ export class RestaurantsService {
       });
     }
     return { restaurant: this.toResponse(restaurant) };
+  }
+
+  async resetDataForOwner(
+    ownerId: string,
+    restaurantId: string,
+    dto: ResetRestaurantDataDto,
+  ) {
+    if (dto.confirmation !== RESET_RESTAURANT_DATA_CONFIRMATION) {
+      throw new BadRequestException({
+        code: 'RESTAURANT_DATA_RESET_CONFIRMATION_REQUIRED',
+        message: 'La confirmación para limpiar los datos no es válida.',
+      });
+    }
+
+    const otpId = await this.authService.verifyDestructiveActionOtp(
+      ownerId,
+      DestructiveAction.RESET_RESTAURANT_DATA,
+      dto.otp,
+    );
+
+    await this.dataSource.transaction(async (manager) => {
+      const restaurant = await manager.getRepository(Restaurant).findOne({
+        where: { id: restaurantId, ownerId },
+        lock: { mode: 'pessimistic_write' },
+      });
+
+      if (!restaurant) {
+        throw new ForbiddenException({
+          code: 'RESTAURANT_ACCESS_DENIED',
+          message: 'No tenés autorización para operar sobre este restaurante.',
+        });
+      }
+
+      await this.authService.consumeDestructiveActionOtp(
+        manager,
+        ownerId,
+        DestructiveAction.RESET_RESTAURANT_DATA,
+        otpId,
+        dto.otp,
+      );
+
+      await this.restaurantDataCleanup.deleteRestaurantData(
+        manager,
+        restaurantId,
+      );
+    });
   }
 
   async updateForOwner(
@@ -311,6 +366,14 @@ export class RestaurantsService {
     dto: UpdateRestaurantDto,
     image?: { buffer: Buffer; size: number },
   ): void {
+    if (Object.prototype.hasOwnProperty.call(dto, 'timezone')) {
+      throw new BadRequestException({
+        code: 'RESTAURANT_TIMEZONE_AUTO_MANAGED',
+        message:
+          'timezone se calcula automáticamente al cambiar el país del restaurante.',
+      });
+    }
+
     if (image && dto.removeImage === true) {
       throw new BadRequestException({
         code: 'RESTAURANT_IMAGE_ACTION_CONFLICT',
@@ -318,26 +381,18 @@ export class RestaurantsService {
       });
     }
 
-    for (const field of [
-      'restaurantName',
-      'country',
-      'currency',
-      'timezone',
-    ] as const) {
+    for (const field of ['restaurantName', 'country', 'currency'] as const) {
       this.assertRequiredFieldWasNotCleared(dto, field);
     }
 
-    if (this.hasField(dto, 'timezone') && dto.timezone) {
-      this.validateTimezone(dto.timezone);
-    }
-    if (this.hasField(dto, 'openingHours')) {
+    if (dto.openingHours !== undefined) {
       this.validateOpeningHours(dto.openingHours);
     }
   }
 
   private assertRequiredFieldWasNotCleared(
     dto: UpdateRestaurantDto,
-    field: 'restaurantName' | 'country' | 'currency' | 'timezone',
+    field: 'restaurantName' | 'country' | 'currency',
   ): void {
     if (
       this.hasField(dto, field) &&
@@ -357,15 +412,20 @@ export class RestaurantsService {
       changes.name = dto.restaurantName;
     }
     if (this.hasField(dto, 'country')) {
+      if (typeof dto.country !== 'string' || dto.country.length === 0) {
+        throw new BadRequestException({
+          code: 'INVALID_RESTAURANT_FIELD',
+          message: 'country no puede estar vacío.',
+        });
+      }
+
       changes.countryCode = dto.country;
+      changes.timezone = this.getDefaultTimezone(dto.country);
     }
     if (this.hasField(dto, 'currency')) {
       changes.currencyCode = dto.currency;
     }
-    if (this.hasField(dto, 'timezone')) {
-      changes.timezone = dto.timezone;
-    }
-    if (this.hasField(dto, 'openingHours')) {
+    if (dto.openingHours !== undefined) {
       changes.openingHours = dto.openingHours as OpeningHours;
     }
 
@@ -385,7 +445,7 @@ export class RestaurantsService {
 
   private hasField(
     dto: UpdateRestaurantDto,
-    field: keyof UpdateRestaurantDto,
+    field: keyof UpdateRestaurantDto | 'timezone',
   ): boolean {
     return Object.prototype.hasOwnProperty.call(dto, field);
   }
@@ -410,15 +470,18 @@ export class RestaurantsService {
     }
   }
 
-  private validateTimezone(timezone: string): void {
-    try {
-      Intl.DateTimeFormat('en-US', { timeZone: timezone });
-    } catch {
+  private getDefaultTimezone(country: string): string {
+    const timezone =
+      countriesAndTimezones.getTimezonesForCountry(country)?.[0]?.name;
+
+    if (!timezone) {
       throw new BadRequestException({
-        code: 'INVALID_TIMEZONE',
-        message: 'timezone debe ser una zona horaria IANA válida.',
+        code: 'INVALID_COUNTRY_TIMEZONE',
+        message: 'No se encontró una zona horaria predeterminada para el país.',
       });
     }
+
+    return timezone;
   }
 
   private validateOpeningHours(value: unknown): asserts value is OpeningHours {
@@ -433,7 +496,6 @@ export class RestaurantsService {
     );
     const seenDays = new Set<string>();
     const shiftIds = new Set<string>();
-    const intervals: Array<{ start: number; end: number }> = [];
     for (const entry of value) {
       if (
         !entry ||
@@ -451,9 +513,7 @@ export class RestaurantsService {
         });
       }
       seenDays.add(entry.day);
-      const index = dayIndex.get(
-        entry.day as (typeof OPENING_HOUR_DAYS)[number],
-      )!;
+      const periodRanges = new Set<string>();
       for (const period of entry.periods) {
         if (
           !period ||
@@ -496,15 +556,14 @@ export class RestaurantsService {
             message: 'Una franja horaria debe tener una duración positiva.',
           });
         }
-        if (period.isEnabled !== false) {
-          intervals.push({
-            start: index * 1440 + startMinutes,
-            end:
-              index * 1440 +
-              endMinutes +
-              (endMinutes < startMinutes ? 1440 : 0),
+        const periodRange = `${period.start}-${period.end}`;
+        if (periodRanges.has(periodRange)) {
+          throw new BadRequestException({
+            code: 'DUPLICATE_OPENING_HOURS_PERIOD',
+            message: 'No podés repetir la misma franja horaria en un día.',
           });
         }
+        periodRanges.add(periodRange);
       }
     }
     if (seenDays.size !== OPENING_HOUR_DAYS.length) {
@@ -512,28 +571,6 @@ export class RestaurantsService {
         code: 'INVALID_OPENING_HOURS',
         message: 'Debés incluir cada día de la semana una sola vez.',
       });
-    }
-    const weekMinutes = 7 * 1440;
-    for (let index = 0; index < intervals.length; index += 1) {
-      for (
-        let otherIndex = index + 1;
-        otherIndex < intervals.length;
-        otherIndex += 1
-      ) {
-        const current = intervals[index];
-        const other = intervals[otherIndex];
-        for (const offset of [-weekMinutes, 0, weekMinutes]) {
-          if (
-            current.start < other.end + offset &&
-            other.start + offset < current.end
-          ) {
-            throw new BadRequestException({
-              code: 'OPENING_HOURS_OVERLAP',
-              message: 'Las franjas horarias no pueden superponerse.',
-            });
-          }
-        }
-      }
     }
   }
 
@@ -588,6 +625,7 @@ export class RestaurantsService {
   private toResponse(restaurant: Restaurant) {
     return {
       id: restaurant.id,
+      employeeLoginUuid: restaurant.employeeLoginUuid,
       name: restaurant.name,
       countryCode: restaurant.countryCode,
       currencyCode: restaurant.currencyCode,

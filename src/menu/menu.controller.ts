@@ -31,6 +31,7 @@ import { UpdateCategoryOrderDto } from './dto/update-category-order.dto.js';
 import { UpdateCategoryDto } from './dto/update-category.dto.js';
 import { MenuService } from './menu.service.js';
 import { MenuReadAccessGuard } from './menu-read-access.guard.js';
+import { REALTIME_EVENTS, RealtimeService } from '../realtime/realtime.service.js';
 
 type RestaurantRequest = {
   method: string;
@@ -86,7 +87,10 @@ export class OwnerGuestOrWaiterMenuReadGuard implements CanActivate {
 @StaffRoles(EmployeeRole.WAITER)
 @UseGuards(OwnerGuestOrWaiterMenuReadGuard)
 export class MenuController {
-  constructor(private readonly menuService: MenuService) {}
+  constructor(
+    private readonly menuService: MenuService,
+    private readonly realtime: RealtimeService,
+  ) {}
 
   @Get()
   list(@Req() request: RestaurantRequest, @Query() query: ListCategoriesDto) {
@@ -99,7 +103,16 @@ export class MenuController {
 
   @Post()
   create(@Req() request: RestaurantRequest, @Body() dto: CreateCategoryDto) {
-    return this.menuService.createCategory(request.restaurant!.id, dto);
+    return this.menuService
+      .createCategory(request.restaurant!.id, dto)
+      .then((category) => {
+        this.realtime.emitToRestaurant(
+          request.restaurant!.id,
+          REALTIME_EVENTS.CATEGORY_CREATED,
+          { action: 'created', category },
+        );
+        return category;
+      });
   }
 
   @Put('order')
@@ -107,7 +120,16 @@ export class MenuController {
     @Req() request: RestaurantRequest,
     @Body() dto: UpdateCategoryOrderDto,
   ) {
-    return this.menuService.updateCategoryOrder(request.restaurant!.id, dto);
+    return this.menuService
+      .updateCategoryOrder(request.restaurant!.id, dto)
+      .then((categories) => {
+        this.realtime.emitToRestaurant(
+          request.restaurant!.id,
+          REALTIME_EVENTS.CATEGORY_ORDER_UPDATED,
+          { action: 'order-updated', categories },
+        );
+        return categories;
+      });
   }
 
   @Patch(':id')
@@ -116,7 +138,16 @@ export class MenuController {
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
     @Body() dto: UpdateCategoryDto,
   ) {
-    return this.menuService.updateCategory(request.restaurant!.id, id, dto);
+    return this.menuService
+      .updateCategory(request.restaurant!.id, id, dto)
+      .then((category) => {
+        this.realtime.emitToRestaurant(
+          request.restaurant!.id,
+          REALTIME_EVENTS.CATEGORY_UPDATED,
+          { action: 'updated', category },
+        );
+        return category;
+      });
   }
 
   @Delete(':id')
@@ -124,11 +155,16 @@ export class MenuController {
     @Req() request: RestaurantRequest,
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
   ) {
-    return this.menuService.archiveCategory(
-      request.restaurant!.id,
-      id,
-      request.user!.id,
-    );
+    return this.menuService
+      .archiveCategory(request.restaurant!.id, id, request.user!.id)
+      .then((category) => {
+        this.realtime.emitToRestaurant(
+          request.restaurant!.id,
+          REALTIME_EVENTS.CATEGORY_ARCHIVED,
+          { action: 'archived', category },
+        );
+        return category;
+      });
   }
 
   @Post(':id/restore')
@@ -136,6 +172,15 @@ export class MenuController {
     @Req() request: RestaurantRequest,
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
   ) {
-    return this.menuService.restoreCategory(request.restaurant!.id, id);
+    return this.menuService
+      .restoreCategory(request.restaurant!.id, id)
+      .then((category) => {
+        this.realtime.emitToRestaurant(
+          request.restaurant!.id,
+          REALTIME_EVENTS.CATEGORY_RESTORED,
+          { action: 'restored', category },
+        );
+        return category;
+      });
   }
 }

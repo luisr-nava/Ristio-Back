@@ -2,6 +2,8 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  HttpException,
+  HttpStatus,
   Injectable,
   InternalServerErrorException,
   Logger,
@@ -15,6 +17,14 @@ import { ChangePasswordDto } from './dto/change-password.dto.js';
 import { UpdateAuthDto } from './dto/update-auth.dto.js';
 import { UpdateAuthenticatedProfileDto } from './dto/update-authenticated-profile.dto.js';
 import { CreateUserDto } from './dto/create-user.dto.js';
+import {
+  DELETE_ACCOUNT_CONFIRMATION,
+  DeleteAccountDto,
+} from './dto/delete-account.dto.js';
+import {
+  DestructiveAction,
+  DestructiveActionOtp,
+} from './entities/destructive-action-otp.entity.js';
 import { InjectRepository } from '@nestjs/typeorm';
 import { OAuth2Client } from 'google-auth-library';
 import { envs } from '../config/envs.js';
@@ -44,6 +54,8 @@ import {
   RefreshTokenSession,
   RefreshTokenSubjectType,
 } from './entities/refresh-token-session.entity.js';
+import { CloudinaryService } from '../restaurants/cloudinary.service.js';
+import { RestaurantDataCleanupService } from '../restaurants/restaurant-data-cleanup.service.js';
 
 const GOOGLE_PROVIDER = 'google';
 const GOOGLE_ISSUERS = new Set([
@@ -62,6 +74,10 @@ const PASSWORD_RESET_COOLDOWN_MS = 60 * 1000;
 const MAX_PASSWORD_RESET_REQUESTS_PER_HOUR = 5;
 const REFRESH_TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const ACCESS_TOKEN_TTL = '1h';
+const DESTRUCTIVE_OTP_TTL_MS = 60 * 60 * 1000;
+const DESTRUCTIVE_OTP_RESEND_COOLDOWN_MS = 60 * 1000;
+const DESTRUCTIVE_OTP_MAX_REQUESTS_PER_HOUR = 5;
+const DESTRUCTIVE_OTP_MAX_FAILED_ATTEMPTS = 5;
 
 @Injectable()
 export class AuthService {
@@ -81,6 +97,8 @@ export class AuthService {
     private readonly dataSource: DataSource,
     private readonly jwtService: JwtService,
     private readonly emailService: EmailService,
+    private readonly cloudinaryService: CloudinaryService,
+    private readonly restaurantDataCleanup: RestaurantDataCleanupService,
   ) {}
 
   private readonly googleClient = new OAuth2Client(envs.googleClientId);
@@ -415,6 +433,299 @@ export class AuthService {
     };
   }
 
+  async requestDestructiveActionOtp(
+    ownerId: string,
+    action: DestructiveAction,
+  ) {
+    const now = new Date();
+    const pending = await this.dataSource.transaction(async (manager) => {
+      const userRepository = manager.getRepository(User);
+      const user = await userRepository.findOne({
+        where: { id: ownerId },
+        lock: { mode: 'pessimistic_write' },
+      });
+
+      if (!user || !user.isActive) {
+        throw new UnauthorizedException({
+          code: 'USER_UNAUTHORIZED',
+          message: 'No se pudo validar tu sesión.',
+        });
+      }
+
+      if (!user.isVerify) {
+        throw new ForbiddenException({
+          code: EMAIL_VERIFICATION_REQUIRED,
+          message: 'Debés verificar tu correo electrónico para continuar.',
+        });
+      }
+
+      if (
+        action === DestructiveAction.RESET_RESTAURANT_DATA &&
+        !(await manager.getRepository(Restaurant).findOneBy({
+          ownerId,
+        }))
+      ) {
+        throw new ForbiddenException({
+          code: 'RESTAURANT_NOT_FOUND',
+          message: 'No hay un restaurante activo para limpiar.',
+        });
+      }
+
+      const otpRepository = manager.getRepository(DestructiveActionOtp);
+      const latest = await otpRepository.findOne({
+        where: { ownerId, action },
+        order: { generatedAt: 'DESC' },
+      });
+
+      if (
+        latest &&
+        now.getTime() - latest.generatedAt.getTime() <
+          DESTRUCTIVE_OTP_RESEND_COOLDOWN_MS
+      ) {
+        throw new HttpException(
+          {
+          code: 'DESTRUCTIVE_OTP_RATE_LIMITED',
+          message: 'Esperá un minuto antes de solicitar otro código.',
+          },
+          HttpStatus.TOO_MANY_REQUESTS,
+        );
+      }
+
+      const requestedAfter = new Date(
+        now.getTime() - 60 * 60 * 1000,
+      );
+      const requestsInLastHour = await otpRepository
+        .createQueryBuilder('otp')
+        .where('otp.ownerId = :ownerId', { ownerId })
+        .andWhere('otp.action = :action', { action })
+        .andWhere('otp.generatedAt >= :requestedAfter', { requestedAfter })
+        .getCount();
+
+      if (requestsInLastHour >= DESTRUCTIVE_OTP_MAX_REQUESTS_PER_HOUR) {
+        throw new HttpException(
+          {
+          code: 'DESTRUCTIVE_OTP_RATE_LIMITED',
+          message: 'Alcanzaste el límite de solicitudes. Intentá más tarde.',
+          },
+          HttpStatus.TOO_MANY_REQUESTS,
+        );
+      }
+
+      const code = randomInt(0, 1_000_000).toString().padStart(6, '0');
+      const otp = otpRepository.create({
+        ownerId,
+        action,
+        codeHash: this.hashDestructiveActionOtp(ownerId, action, code),
+        generatedAt: now,
+        expiresAt: new Date(now.getTime() + DESTRUCTIVE_OTP_TTL_MS),
+        deliveredAt: null,
+        deliveryFailedAt: null,
+        invalidatedAt: null,
+        usedAt: null,
+        blockedAt: null,
+        failedAttempts: 0,
+      });
+
+      await otpRepository.save(otp);
+
+      return {
+        id: otp.id,
+        code,
+        email: user.email,
+        name: user.fullName,
+      };
+    });
+
+    try {
+      await this.emailService.sendDestructiveActionOtpEmail({
+        toEmail: pending.email,
+        toName: pending.name,
+        action,
+        code: pending.code,
+      });
+    } catch {
+      await this.dataSource.transaction(async (manager) => {
+        await manager.getRepository(DestructiveActionOtp).update(
+          { id: pending.id, ownerId, action },
+          { deliveryFailedAt: new Date() },
+        );
+      });
+
+      throw new ServiceUnavailableException({
+        code: 'DESTRUCTIVE_OTP_DELIVERY_FAILED',
+        message: 'No se pudo enviar el código. Intentá nuevamente.',
+      });
+    }
+
+    await this.dataSource.transaction(async (manager) => {
+      const otpRepository = manager.getRepository(DestructiveActionOtp);
+      const otp = await otpRepository.findOne({
+        where: { id: pending.id, ownerId, action },
+        lock: { mode: 'pessimistic_write' },
+      });
+
+      if (!otp || otp.deliveryFailedAt) {
+        throw new ServiceUnavailableException({
+          code: 'DESTRUCTIVE_OTP_DELIVERY_FAILED',
+          message: 'No se pudo activar el código. Intentá nuevamente.',
+        });
+      }
+
+      await otpRepository
+        .createQueryBuilder()
+        .update(DestructiveActionOtp)
+        .set({ invalidatedAt: now })
+        .where('ownerId = :ownerId', { ownerId })
+        .andWhere('action = :action', { action })
+        .andWhere('id <> :id', { id: pending.id })
+        .andWhere('invalidatedAt IS NULL')
+        .andWhere('usedAt IS NULL')
+        .execute();
+
+      otp.deliveredAt = new Date();
+      await otpRepository.save(otp);
+    });
+
+    return {
+      message: 'Te enviamos un código de verificación.',
+      expiresIn: DESTRUCTIVE_OTP_TTL_MS / 1000,
+    };
+  }
+
+  async verifyDestructiveActionOtp(
+    ownerId: string,
+    action: DestructiveAction,
+    code: string,
+  ): Promise<string> {
+    if (!/^\d{6}$/.test(code)) {
+      throw new BadRequestException({
+        code: 'DESTRUCTIVE_OTP_INVALID',
+        message: 'El código de verificación no es válido.',
+      });
+    }
+
+    const result = await this.dataSource.transaction(async (manager) => {
+      const otpRepository = manager.getRepository(DestructiveActionOtp);
+      const otp = await otpRepository
+        .createQueryBuilder('otp')
+        .where('otp.ownerId = :ownerId', { ownerId })
+        .andWhere('otp.action = :action', { action })
+        .andWhere('otp.deliveredAt IS NOT NULL')
+        .andWhere('otp.invalidatedAt IS NULL')
+        .andWhere('otp.usedAt IS NULL')
+        .orderBy('otp.generatedAt', 'DESC')
+        .setLock('pessimistic_write')
+        .getOne();
+
+      if (!otp) return { kind: 'invalid' as const };
+      if (otp.blockedAt) return { kind: 'blocked' as const };
+      if (otp.usedAt) return { kind: 'used' as const };
+      if (otp.invalidatedAt || !otp.deliveredAt) {
+        return { kind: 'invalid' as const };
+      }
+      if (otp.expiresAt <= new Date()) {
+        return { kind: 'expired' as const };
+      }
+
+      const expectedHash = this.hashDestructiveActionOtp(
+        ownerId,
+        action,
+        code,
+      );
+      const expectedBuffer = Buffer.from(expectedHash, 'hex');
+      const storedBuffer = Buffer.from(otp.codeHash, 'hex');
+      const matches =
+        expectedBuffer.length === storedBuffer.length &&
+        timingSafeEqual(expectedBuffer, storedBuffer);
+
+      if (!matches) {
+        otp.failedAttempts += 1;
+        if (otp.failedAttempts >= DESTRUCTIVE_OTP_MAX_FAILED_ATTEMPTS) {
+          otp.blockedAt = new Date();
+        }
+        await otpRepository.save(otp);
+
+        return otp.blockedAt
+          ? { kind: 'blocked' as const }
+          : { kind: 'invalid' as const };
+      }
+
+      return { kind: 'valid' as const, otpId: otp.id };
+    });
+
+    if (result.kind === 'valid') return result.otpId;
+    if (result.kind === 'blocked') {
+      throw new HttpException(
+        {
+        code: 'DESTRUCTIVE_OTP_BLOCKED',
+        message: 'El código quedó bloqueado por demasiados intentos.',
+        },
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+    if (result.kind === 'expired') {
+      throw new BadRequestException({
+        code: 'DESTRUCTIVE_OTP_EXPIRED',
+        message: 'El código de verificación venció.',
+      });
+    }
+    if (result.kind === 'used') {
+      throw new BadRequestException({
+        code: 'DESTRUCTIVE_OTP_USED',
+        message: 'El código de verificación ya fue utilizado.',
+      });
+    }
+
+    throw new BadRequestException({
+      code: 'DESTRUCTIVE_OTP_INVALID',
+      message: 'El código de verificación es incorrecto.',
+    });
+  }
+
+  async consumeDestructiveActionOtp(
+    manager: EntityManager,
+    ownerId: string,
+    action: DestructiveAction,
+    otpId: string,
+    code: string,
+  ) {
+    const otpRepository = manager.getRepository(DestructiveActionOtp);
+    const otp = await otpRepository.findOne({
+      where: { id: otpId, ownerId, action },
+      lock: { mode: 'pessimistic_write' },
+    });
+
+    if (
+      !otp ||
+      otp.invalidatedAt ||
+      otp.usedAt ||
+      otp.blockedAt ||
+      !otp.deliveredAt ||
+      otp.expiresAt <= new Date()
+    ) {
+      throw new BadRequestException({
+        code: 'DESTRUCTIVE_OTP_INVALID',
+        message: 'El código de verificación ya no es válido.',
+      });
+    }
+
+    const expectedHash = this.hashDestructiveActionOtp(ownerId, action, code);
+    const expectedBuffer = Buffer.from(expectedHash, 'hex');
+    const storedBuffer = Buffer.from(otp.codeHash, 'hex');
+    if (
+      expectedBuffer.length !== storedBuffer.length ||
+      !timingSafeEqual(expectedBuffer, storedBuffer)
+    ) {
+      throw new BadRequestException({
+        code: 'DESTRUCTIVE_OTP_INVALID',
+        message: 'El código de verificación ya no es válido.',
+      });
+    }
+
+    otp.usedAt = new Date();
+    await otpRepository.save(otp);
+  }
+
   async updateAuthenticatedProfile(
     userId: string,
     dto: UpdateAuthenticatedProfileDto,
@@ -435,6 +746,106 @@ export class AuthService {
 
     const updatedUser = await this.authRepository.save(user);
     return { user: this.toUserResponse(updatedUser) };
+  }
+
+  async deleteAuthenticatedAccount(userId: string, dto: DeleteAccountDto) {
+    if (dto.confirmation !== DELETE_ACCOUNT_CONFIRMATION) {
+      throw new BadRequestException({
+        code: 'ACCOUNT_DELETION_CONFIRMATION_REQUIRED',
+        message: 'La confirmación para eliminar la cuenta no es válida.',
+      });
+    }
+
+    const otpId = await this.verifyDestructiveActionOtp(
+      userId,
+      DestructiveAction.DELETE_ACCOUNT,
+      dto.otp,
+    );
+
+    const result = await this.dataSource.transaction(async (manager) => {
+      const userRepository = manager.getRepository(User);
+      const identityRepository = manager.getRepository(AuthIdentity);
+      const user = await userRepository.findOne({
+        where: { id: userId },
+        lock: { mode: 'pessimistic_write' },
+      });
+
+      if (!user || !user.isActive) {
+        throw new UnauthorizedException({
+          code: 'ACCOUNT_DELETION_REAUTH_FAILED',
+          message: 'No se pudo volver a verificar tu identidad.',
+        });
+      }
+
+      if (user.password) {
+        if (!dto.currentPassword) {
+          throw new ConflictException({
+            code: 'AUTH_METHOD_CONFLICT',
+            message:
+              'Esta cuenta requiere la contraseña actual para eliminarse.',
+          });
+        }
+
+        if (!(await bcrypt.compare(dto.currentPassword, user.password))) {
+          throw new UnauthorizedException({
+            code: 'ACCOUNT_DELETION_REAUTH_FAILED',
+            message: 'No se pudo volver a verificar tu identidad.',
+          });
+        }
+      }
+
+      await this.consumeDestructiveActionOtp(
+        manager,
+        userId,
+        DestructiveAction.DELETE_ACCOUNT,
+        otpId,
+        dto.otp,
+      );
+
+      const restaurant = await manager.getRepository(Restaurant).findOne({
+        where: { ownerId: user.id },
+        lock: { mode: 'pessimistic_write' },
+      });
+      const restaurantCleanup = restaurant
+        ? await this.restaurantDataCleanup.deleteRestaurantData(
+            manager,
+            restaurant.id,
+          )
+        : { imagePublicIds: [] };
+
+      await manager.getRepository(RefreshTokenSession).delete({
+        ownerId: user.id,
+      });
+      await manager.getRepository(EmailVerificationToken).delete({
+        userId: user.id,
+      });
+      await manager.getRepository(PasswordResetToken).delete({
+        userId: user.id,
+      });
+      await identityRepository.delete({ userId: user.id });
+
+      if (restaurant) {
+        await manager.getRepository(Restaurant).delete({ id: restaurant.id });
+      }
+      await userRepository.delete({ id: user.id });
+
+      return {
+        restaurantId: restaurant?.id ?? null,
+        imagePublicIds: [
+          ...(restaurant?.imagePublicId ? [restaurant.imagePublicId] : []),
+          ...restaurantCleanup.imagePublicIds,
+        ],
+      };
+    });
+
+    if (result.restaurantId && result.imagePublicIds.length) {
+      await this.removeDeletedRestaurantImages(
+        result.restaurantId,
+        result.imagePublicIds,
+      );
+    }
+
+    return { restaurantId: result.restaurantId };
   }
 
   async changeAuthenticatedPassword(userId: string, dto: ChangePasswordDto) {
@@ -878,6 +1289,40 @@ export class AuthService {
     );
   }
 
+  private async removeDeletedRestaurantImages(
+    restaurantId: string,
+    imagePublicIds: string[],
+  ) {
+    for (const imagePublicId of new Set(imagePublicIds)) {
+      try {
+        const removed = await this.cloudinaryService.removeRestaurantImage(
+          restaurantId,
+          imagePublicId,
+        );
+        if (!removed) {
+          this.logger.warn(
+            `Cloudinary no confirmó la eliminación de una imagen de la cuenta eliminada del restaurante ${restaurantId}.`,
+          );
+        }
+      } catch (error) {
+        const details = error instanceof Error ? error.message : String(error);
+        this.logger.warn(
+          `No se pudo eliminar una imagen externa de la cuenta eliminada del restaurante ${restaurantId}: ${details}`,
+        );
+      }
+    }
+  }
+
+  private hashDestructiveActionOtp(
+    ownerId: string,
+    action: DestructiveAction,
+    code: string,
+  ) {
+    return createHmac('sha256', envs.emailVerificationCodeSecret)
+      .update(`${ownerId}:${action}:${code}`)
+      .digest('hex');
+  }
+
   private hashRefreshToken(token: string) {
     return createHash('sha256').update(token).digest('hex');
   }
@@ -908,6 +1353,7 @@ export class AuthService {
       email: user.email,
       image: user.profileImage ?? null,
       emailVerified: user.isVerify,
+      hasLocalPassword: Boolean(user.password),
     };
   }
 

@@ -7,7 +7,7 @@ import {
   WebSocketServer,
 } from '@nestjs/websockets';
 import { InjectRepository } from '@nestjs/typeorm';
-import type { Server, Socket } from 'socket.io';
+import type { Namespace, Server, Socket } from 'socket.io';
 import { Repository } from 'typeorm';
 import { envs } from '../config/envs.js';
 import { User } from '../auth/entities/user.entity.js';
@@ -15,10 +15,7 @@ import {
   Employee,
   EmployeeRole,
 } from '../employees/entities/employee.entity.js';
-import {
-  Account,
-  AccountStatus,
-} from '../orders/entities/account.entity.js';
+import { Account, AccountStatus } from '../orders/entities/account.entity.js';
 import { AccountLocation } from '../orders/entities/account-location.entity.js';
 import { Restaurant } from '../restaurants/entities/restaurant.entity.js';
 import { RealtimeService } from './realtime.service.js';
@@ -70,7 +67,7 @@ export class RealtimeGateway
   implements OnGatewayConnection, OnGatewayDisconnect
 {
   @WebSocketServer()
-  private server!: Server;
+  private server!: Server | Namespace;
 
   constructor(
     private readonly jwt: JwtService,
@@ -84,7 +81,7 @@ export class RealtimeGateway
     private readonly accountLocations: Repository<AccountLocation>,
   ) {}
 
-  afterInit(server: Server) {
+  afterInit(server: Server | Namespace) {
     this.server = server;
     this.realtime.attach(server);
   }
@@ -119,14 +116,17 @@ export class RealtimeGateway
     // Socket.IO removes the socket from all rooms automatically.
   }
 
-  private async authenticate(socket: AuthenticatedSocket): Promise<SocketIdentity> {
+  private async authenticate(
+    socket: AuthenticatedSocket,
+  ): Promise<SocketIdentity> {
     const token = this.readToken(socket);
     const payload = await this.jwt.verifyAsync<TokenPayload>(token, {
       secret: envs.jwtSecret,
     });
 
     if (payload.type === 'staff') {
-      if (!payload.sub || !payload.restaurantId) throw new Error('Invalid staff token');
+      if (!payload.sub || !payload.restaurantId)
+        throw new Error('Invalid staff token');
 
       const employee = await this.employees.findOne({
         where: {
@@ -149,7 +149,11 @@ export class RealtimeGateway
     }
 
     if (payload.type === 'GUEST') {
-      if (!payload.accountId || !payload.restaurantId || !payload.serviceLocationId) {
+      if (
+        !payload.accountId ||
+        !payload.restaurantId ||
+        !payload.serviceLocationId
+      ) {
         throw new Error('Invalid guest token');
       }
 

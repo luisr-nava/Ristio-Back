@@ -17,6 +17,9 @@ import { JwtStrategy } from './strategies/jwt.strategies.js';
 import { Restaurant } from '../restaurants/entities/restaurant.entity.js';
 import { Employee } from '../employees/entities/employee.entity.js';
 import { RefreshTokenSession } from './entities/refresh-token-session.entity.js';
+import { DestructiveActionOtp } from './entities/destructive-action-otp.entity.js';
+import { CloudinaryModule } from '../restaurants/cloudinary.module.js';
+import { RestaurantDataCleanupModule } from '../restaurants/restaurant-data-cleanup.module.js';
 
 @Module({
   imports: [
@@ -28,8 +31,11 @@ import { RefreshTokenSession } from './entities/refresh-token-session.entity.js'
       Restaurant,
       Employee,
       RefreshTokenSession,
+      DestructiveActionOtp,
     ]),
     EmailModule,
+    CloudinaryModule,
+    RestaurantDataCleanupModule,
     PassportModule.register({ defaultStrategy: 'jwt' }),
     JwtModule.register({
       secret: envs.jwtSecret,

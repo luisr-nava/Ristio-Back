@@ -21,6 +21,7 @@ import {
   AccountStatus,
 } from './entities/account.entity.js';
 import { AccountLocation } from './entities/account-location.entity.js';
+import { OrderAction } from './dto/orders.dto.js';
 
 @Injectable()
 export class OrdersAccessGuard implements CanActivate {
@@ -107,8 +108,12 @@ export class OrdersAccessGuard implements CanActivate {
           Object.keys(request.body ?? {}).every(
             (key) => key === 'kitchenStatus',
           );
+        const fulfillmentWrite =
+          request.method === 'PATCH' &&
+          request.body?.action === OrderAction.FULFILL;
         if (
           (isAccounts && employee.role !== EmployeeRole.WAITER) ||
+          (isOrders && fulfillmentWrite) ||
           (isOrders &&
             employee.role === EmployeeRole.WAITER &&
             request.method === 'PATCH') ||

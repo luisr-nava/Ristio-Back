@@ -298,4 +298,40 @@ describe('ReservationsService availability', () => {
       ),
     ).toBe(false);
   });
+
+  it('keeps the longer overlapping opening period available at 15:00', () => {
+    const service = new ReservationsService({} as DataSource) as unknown as {
+      isReservationWithinShift(
+        restaurant: Restaurant,
+        startAt: Date,
+        endAt: Date,
+      ): boolean;
+    };
+    const restaurant = {
+      timezone: 'America/Argentina/Buenos_Aires',
+      openingHours: [
+        {
+          day: 'MONDAY',
+          periods: [
+            { start: '09:00', end: '18:00', isEnabled: true },
+            { start: '09:00', end: '12:00', isEnabled: true },
+          ],
+        },
+        { day: 'TUESDAY', periods: [] },
+        { day: 'WEDNESDAY', periods: [] },
+        { day: 'THURSDAY', periods: [] },
+        { day: 'FRIDAY', periods: [] },
+        { day: 'SATURDAY', periods: [] },
+        { day: 'SUNDAY', periods: [] },
+      ],
+    } as Restaurant;
+
+    expect(
+      service.isReservationWithinShift(
+        restaurant,
+        new Date('2026-11-09T15:00:00-03:00'),
+        new Date('2026-11-09T16:00:00-03:00'),
+      ),
+    ).toBe(true);
+  });
 });

@@ -31,7 +31,7 @@ export class EmployeePasswordDto {
   @IsString() @MinLength(8) @MaxLength(128) password: string;
 }
 export class EmployeeLoginDto {
-  @IsUUID('4') restaurantId: string;
+  @IsUUID('4') employeeLoginUuid: string;
   @Transform(trim) @IsEmail() email: string;
   @IsString() @MinLength(8) @MaxLength(128) password: string;
 }

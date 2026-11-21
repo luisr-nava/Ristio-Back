@@ -7,6 +7,7 @@ import {
   ParseUUIDPipe,
   Patch,
   Post,
+  Optional,
   Headers,
   Query,
   Req,
@@ -19,7 +20,11 @@ import {
   UpdateOrderDto,
 } from './dto/orders.dto.js';
 import { OrdersService } from './orders.service.js';
-import { REALTIME_EVENTS, RealtimeService } from '../realtime/realtime.service.js';
+import {
+  REALTIME_EVENTS,
+  RealtimeService,
+} from '../realtime/realtime.service.js';
+import { FloorsService } from '../floors/floors.service.js';
 
 type OrdersRequest = {
   restaurant: { id: string };
@@ -37,6 +42,7 @@ export class OrdersController {
   constructor(
     private readonly service: OrdersService,
     private readonly realtime?: RealtimeService,
+    @Optional() private readonly floors?: FloorsService,
   ) {}
   @Post()
   create(
@@ -50,21 +56,47 @@ export class OrdersController {
           code: 'GUEST_ACCOUNT_FORBIDDEN',
           message: 'La cuenta se obtiene desde la sesión.',
         });
-      return this.service.createGuestOrder(
-        r.restaurant.id,
-        r.guest.accountId,
-        dto,
-        r.guest.serviceLocationId,
-        idempotencyKey,
-      ).then((result) => {
-        this.emitOrderCreated(r.restaurant.id, result, 'guest');
-        return result;
-      });
+      return this.service
+        .createGuestOrder(
+          r.restaurant.id,
+          r.guest.accountId,
+          dto,
+          r.guest.serviceLocationId,
+          idempotencyKey,
+        )
+        .then(async (result) => {
+          const order = await this.getRealtimeOrder(
+            r.restaurant.id,
+            result.id,
+            result,
+          );
+          const floors = await this.getRealtimeFloors(
+            r.restaurant.id,
+            await this.getAccountFloorIds(r.restaurant.id, result.accountId),
+          );
+          this.emitOrderCreated(r.restaurant.id, result, 'guest', order, floors);
+          return result;
+        });
     }
     return this.service
       .createOrder(r.restaurant.id, r.user!.id, dto)
-      .then((result) => {
-        this.emitOrderCreated(r.restaurant.id, result, 'authenticated');
+      .then(async (result) => {
+        const order = await this.getRealtimeOrder(
+          r.restaurant.id,
+          result.id,
+          result,
+        );
+        const floors = await this.getRealtimeFloors(
+          r.restaurant.id,
+          await this.getAccountFloorIds(r.restaurant.id, result.accountId),
+        );
+        this.emitOrderCreated(
+          r.restaurant.id,
+          result,
+          'authenticated',
+          order,
+          floors,
+        );
         return result;
       });
   }
@@ -83,36 +115,114 @@ export class OrdersController {
     @Body() dto: UpdateOrderDto,
   ) {
     const result = await this.service.updateOrder(r.restaurant.id, id, dto);
-    const payload = {
-      orderId: result.id,
-      accountId: result.accountId,
-      kitchenStatus: result.kitchenStatus,
-    };
-    this.realtime?.emitToRestaurant(r.restaurant.id, REALTIME_EVENTS.ORDER_UPDATED, payload);
-    this.realtime?.emitToAccount(result.accountId, REALTIME_EVENTS.ORDER_UPDATED, {
-      restaurantId: r.restaurant.id,
-      orderId: result.id,
-      kitchenStatus: result.kitchenStatus,
-    });
-    return result;
+    if (result.didChange) {
+      const order = await this.getRealtimeOrder(
+        r.restaurant.id,
+        result.order.id,
+        result.order,
+      );
+      const floors = await this.getRealtimeFloors(
+        r.restaurant.id,
+        await this.getAccountFloorIds(
+          r.restaurant.id,
+          result.order.accountId,
+        ),
+      );
+      const payload = {
+        orderId: result.order.id,
+        accountId: result.order.accountId,
+        kitchenStatus: result.order.kitchenStatus,
+        action: 'updated',
+        order,
+        floors,
+      };
+      this.realtime?.emitToRestaurant(
+        r.restaurant.id,
+        REALTIME_EVENTS.ORDER_UPDATED,
+        payload,
+      );
+      this.realtime?.emitToAccount(
+        result.order.accountId,
+        REALTIME_EVENTS.ORDER_UPDATED,
+        {
+          restaurantId: r.restaurant.id,
+          orderId: result.order.id,
+          kitchenStatus: result.order.kitchenStatus,
+          action: 'updated',
+          order,
+          floors,
+        },
+      );
+    }
+    return result.order;
   }
 
   private emitOrderCreated(
     restaurantId: string,
     result: { id: string; accountId: string; kitchenStatus: string },
     source: 'guest' | 'authenticated',
+    order: unknown,
+    floors: unknown[],
   ) {
     const payload = {
       orderId: result.id,
       accountId: result.accountId,
       kitchenStatus: result.kitchenStatus,
       source,
+      action: 'created',
+      order,
+      floors,
     };
-    this.realtime?.emitToRestaurant(restaurantId, REALTIME_EVENTS.ORDER_CREATED, payload);
-    this.realtime?.emitToAccount(result.accountId, REALTIME_EVENTS.ORDER_CREATED, {
+    this.realtime?.emitToRestaurant(
       restaurantId,
-      orderId: result.id,
-      kitchenStatus: result.kitchenStatus,
-    });
+      REALTIME_EVENTS.ORDER_CREATED,
+      payload,
+    );
+    this.realtime?.emitToAccount(
+      result.accountId,
+      REALTIME_EVENTS.ORDER_CREATED,
+      {
+        restaurantId,
+        orderId: result.id,
+        kitchenStatus: result.kitchenStatus,
+        action: 'created',
+        order,
+        floors,
+      },
+    );
+  }
+
+  private async getRealtimeOrder(
+    restaurantId: string,
+    orderId: string,
+    fallback: unknown,
+  ) {
+    try {
+      return await this.service.getOrderRealtimeSnapshot(restaurantId, orderId);
+    } catch {
+      return fallback;
+    }
+  }
+
+  private async getRealtimeFloors(restaurantId: string, floorIds: string[]) {
+    if (!this.floors || !floorIds.length) {
+      return [];
+    }
+
+    try {
+      return await Promise.all(
+        floorIds.map((floorId) => this.floors!.getById(restaurantId, floorId)),
+      );
+    } catch {
+      return [];
+    }
+  }
+
+  private async getAccountFloorIds(restaurantId: string, accountId: string) {
+    try {
+      return await this.service.getAccountFloorIds(restaurantId, accountId);
+    } catch {
+      return [];
+    }
   }
 }

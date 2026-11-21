@@ -32,6 +32,8 @@ import {
   CreateOrderDto,
   ListAccountsDto,
   ListOrdersDto,
+  OrderAction,
+  OrderFulfillmentStatus,
   UpdateAccountDto,
   UpdateOrderDto,
 } from './dto/orders.dto.js';
@@ -327,6 +329,20 @@ export class OrdersService {
       });
     }
 
+    if (q.fulfillmentStatus) {
+      query.andWhere('account.serviceType IN (:...fulfillmentServiceTypes)', {
+        fulfillmentServiceTypes: [
+          AccountServiceType.TAKEAWAY,
+          AccountServiceType.DELIVERY,
+        ],
+      });
+      query.andWhere(
+        q.fulfillmentStatus === OrderFulfillmentStatus.PENDING
+          ? 'order.fulfilledAt IS NULL'
+          : 'order.fulfilledAt IS NOT NULL',
+      );
+    }
+
     if (q.search) {
       query.andWhere(
         '(account.customerReference ILIKE :search OR account.contactName ILIKE :search)',
@@ -423,6 +439,60 @@ export class OrdersService {
     return this.orderResponse(this.ds.manager, order!, accountId);
   }
 
+  async getOrderRealtimeSnapshot(restaurantId: string, id: string) {
+    const order = await this.ds.getRepository(Order).findOneBy({
+      id,
+      restaurantId,
+    });
+
+    if (!order) {
+      this.notFound('ORDER_NOT_FOUND', 'Comanda no encontrada.');
+    }
+
+    const [snapshot] = await this.kitchenOrderResponses([order!]);
+
+    return snapshot;
+  }
+
+  async getAccountFloorIds(restaurantId: string, accountId: string) {
+    const accountLocations = await this.ds
+      .getRepository(AccountLocation)
+      .find({ where: { accountId } });
+    const locationIds = accountLocations
+      .map((location) => location.serviceLocationId)
+      .filter((id): id is string => Boolean(id));
+    const seatIds = accountLocations
+      .map((location) => location.barSeatId)
+      .filter((id): id is string => Boolean(id));
+
+    if (!locationIds.length && !seatIds.length) {
+      return [];
+    }
+
+    const [locations, seats] = await Promise.all([
+      locationIds.length
+        ? this.ds.getRepository(ServiceLocation).find({
+            where: { id: In(locationIds), restaurantId },
+          })
+        : [],
+      seatIds.length
+        ? this.ds.getRepository(BarSeat).find({ where: { id: In(seatIds) } })
+        : [],
+    ]);
+
+    const barIds = seats.map((seat) => seat.barId);
+    const bars = barIds.length
+      ? await this.ds.getRepository(ServiceLocation).find({
+          where: { id: In(barIds), restaurantId },
+        })
+      : [];
+
+    return [...new Set([
+      ...locations.map((location) => location.floorId),
+      ...bars.map((bar) => bar.floorId),
+    ])];
+  }
+
   async updateAccount(
     restaurantId: string,
     id: string,
@@ -476,8 +546,7 @@ export class OrdersService {
         if (
           dto.status !== undefined ||
           dto.waiterCallStatus !== WaiterCallStatus.PENDING ||
-          Object.values(dto).filter((value) => value !== undefined).length !==
-            1
+          Object.values(dto).filter((value) => value !== undefined).length !== 1
         ) {
           throw new ForbiddenException({
             code: 'GUEST_ACCOUNT_UPDATE_FORBIDDEN',
@@ -566,7 +635,7 @@ export class OrdersService {
   }
 
   async updateOrder(restaurantId: string, id: string, dto: UpdateOrderDto) {
-    const order = await this.ds.transaction(async (manager) => {
+    const result = await this.ds.transaction(async (manager) => {
       const order = await manager.getRepository(Order).findOne({
         where: { id, restaurantId },
         lock: { mode: 'pessimistic_write' },
@@ -574,6 +643,54 @@ export class OrdersService {
 
       if (!order) {
         this.notFound('ORDER_NOT_FOUND', 'Comanda no encontrada.');
+      }
+
+      if (dto.action === OrderAction.FULFILL) {
+        if (
+          Object.values(dto).filter((value) => value !== undefined).length !== 1
+        ) {
+          throw new BadRequestException({
+            code: 'ORDER_FULFILLMENT_ACTION_INVALID',
+            message: 'La finalización no puede combinarse con otras acciones.',
+          });
+        }
+
+        const account = await manager.getRepository(Account).findOneBy({
+          id: order!.accountId,
+          restaurantId,
+        });
+
+        if (!account) {
+          this.notFound('ACCOUNT_NOT_FOUND', 'Cuenta no encontrada.');
+        }
+
+        if (
+          account!.serviceType !== AccountServiceType.TAKEAWAY &&
+          account!.serviceType !== AccountServiceType.DELIVERY
+        ) {
+          throw new ConflictException({
+            code: 'ORDER_FULFILLMENT_UNAVAILABLE',
+            message: 'Solo se pueden finalizar pedidos Para llevar o Delivery.',
+          });
+        }
+
+        if (order!.kitchenStatus !== OrderKitchenStatus.READY) {
+          throw new ConflictException({
+            code: 'ORDER_NOT_READY',
+            message: 'La comanda debe estar lista para finalizarse.',
+          });
+        }
+
+        if (order!.fulfilledAt) {
+          return { order: order!, didChange: false };
+        }
+
+        order!.fulfilledAt = new Date();
+
+        return {
+          order: await manager.getRepository(Order).save(order!),
+          didChange: true,
+        };
       }
 
       if ((dto.itemIdsToAccountId?.length ?? 0) > 0 || dto.targetAccountId) {
@@ -675,10 +792,16 @@ export class OrdersService {
         order!.notes = dto.notes;
       }
 
-      return manager.getRepository(Order).save(order!);
+      return {
+        order: await manager.getRepository(Order).save(order!),
+        didChange: true,
+      };
     });
 
-    return this.orderResponse(this.ds.manager, order);
+    return {
+      order: await this.orderResponse(this.ds.manager, result.order),
+      didChange: result.didChange,
+    };
   }
 
   private async createAccountInTransaction(
@@ -1337,6 +1460,7 @@ export class OrdersService {
         createdAt: order.createdAt,
         updatedAt: order.updatedAt,
         kitchenStatus: order.kitchenStatus,
+        fulfilledAt: order.fulfilledAt ?? null,
         notes: order.notes ?? null,
         serviceType: account.serviceType,
         customerReference:

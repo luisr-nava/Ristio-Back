@@ -13,5 +13,6 @@ import { FloorsService } from './floors.service.js';
   imports: [TypeOrmModule.forFeature([Floor]), AuthModule, EmployeesModule],
   controllers: [FloorsController],
   providers: [FloorsService, JwtAuthGuard, OwnerOrWaiterFloorsGuard],
+  exports: [FloorsService],
 })
 export class FloorsModule {}

@@ -9,6 +9,18 @@ import {
   UpdateDateColumn,
 } from 'typeorm';
 import { Restaurant } from '../../restaurants/entities/restaurant.entity.js';
+import type { OpeningHourDay } from '../../restaurants/entities/restaurant.entity.js';
+
+export type EmployeeShifts = Array<{
+  day: OpeningHourDay;
+  periods: Array<{
+    id?: string;
+    start: string;
+    end: string;
+    isEnabled?: boolean;
+  }>;
+}>;
+
 export enum EmployeeRole {
   WAITER = 'WAITER',
   KITCHEN = 'KITCHEN',
@@ -31,6 +43,8 @@ export class Employee {
   @Column({ length: 254 }) normalizedEmail: string;
   @Column() passwordHash: string;
   @Column({ type: 'enum', enum: EmployeeRole }) role: EmployeeRole;
+  @Column({ type: 'jsonb', default: () => "'[]'::jsonb" })
+  shifts: EmployeeShifts;
   @Column({ default: true }) isActive: boolean;
   @Column({ type: 'int', default: 0 }) tokenVersion: number;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt: Date;

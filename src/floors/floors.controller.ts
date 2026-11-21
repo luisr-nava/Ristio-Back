@@ -123,6 +123,8 @@ export class FloorsController {
     const result = await this.s.create(r.restaurant.id, d);
     this.realtime.emitToRestaurant(r.restaurant.id, REALTIME_EVENTS.TABLE_UPDATED, {
       floorId: result.id,
+      action: 'created',
+      floor: result,
     });
     return result;
   }
@@ -137,6 +139,8 @@ export class FloorsController {
     const result = await this.s.update(r.restaurant.id, id, d);
     this.realtime.emitToRestaurant(r.restaurant.id, REALTIME_EVENTS.TABLE_UPDATED, {
       floorId: id,
+      action: 'updated',
+      floor: result,
     });
     return result;
   }
@@ -150,6 +154,8 @@ export class FloorsController {
     const result = await this.s.remove(r.restaurant.id, id, r.user.id);
     this.realtime.emitToRestaurant(r.restaurant.id, REALTIME_EVENTS.TABLE_UPDATED, {
       floorId: id,
+      action: 'archived',
+      floor: result,
     });
     return result;
   }
@@ -163,6 +169,8 @@ export class FloorsController {
     const result = await this.s.restore(r.restaurant.id, id);
     this.realtime.emitToRestaurant(r.restaurant.id, REALTIME_EVENTS.TABLE_UPDATED, {
       floorId: id,
+      action: 'restored',
+      floor: result,
     });
     return result;
   }

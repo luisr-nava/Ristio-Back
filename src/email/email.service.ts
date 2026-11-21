@@ -13,8 +13,37 @@ interface SendPasswordResetEmailParams {
   token: string;
 }
 
+type DestructiveAction = 'RESET_RESTAURANT_DATA' | 'DELETE_ACCOUNT';
+
 @Injectable()
 export class EmailService {
+  async sendDestructiveActionOtpEmail({
+    toEmail,
+    toName,
+    action,
+    code,
+  }: {
+    toEmail: string;
+    toName: string;
+    action: DestructiveAction;
+    code: string;
+  }): Promise<void> {
+    const actionLabel =
+      action === 'RESET_RESTAURANT_DATA'
+        ? 'Limpiar mis datos'
+        : 'Eliminar mi cuenta';
+
+    await this.sendEmail({
+      toEmail,
+      toName,
+      subject: `Código para ${actionLabel} | Ristio`,
+      htmlContent: this.buildDestructiveActionOtpTemplate(
+        toName,
+        actionLabel,
+        code,
+      ),
+    });
+  }
   async sendVerificationCodeEmail({
     toEmail,
     toName,
@@ -155,6 +184,30 @@ export class EmailService {
           <h2 style="margin:0 0 16px;font-size:22px">Tu contraseña fue actualizada</h2>
           <p style="line-height:1.6">Hola, ${safeName}. La contraseña de tu cuenta fue cambiada correctamente.</p>
           <p style="line-height:1.6">Si no realizaste este cambio, contactate con el equipo de Ristio cuanto antes.</p>
+        </div>
+      </div>
+    `;
+  }
+
+  private buildDestructiveActionOtpTemplate(
+    name: string,
+    actionLabel: string,
+    code: string,
+  ): string {
+    const safeName = this.escapeHtml(name);
+    const safeActionLabel = this.escapeHtml(actionLabel);
+    const safeCode = this.escapeHtml(code);
+
+    return `
+      <div style="background:#f6f7fb;padding:32px 16px;font-family:Arial,sans-serif;color:#172033">
+        <div style="max-width:600px;margin:0 auto;background:#ffffff;border-radius:12px;padding:40px 32px">
+          <h1 style="margin:0 0 24px;font-size:28px;color:#172033">Ristio</h1>
+          <h2 style="margin:0 0 16px;font-size:22px">Código para ${safeActionLabel}</h2>
+          <p style="line-height:1.6">Hola, ${safeName}. Recibimos una solicitud para ${safeActionLabel.toLowerCase()}.</p>
+          <p style="margin:32px 0;text-align:center">
+            <span style="display:inline-block;background:#fff1ed;color:#c2410c;padding:16px 24px;border-radius:8px;font-size:30px;letter-spacing:8px;font-weight:bold">${safeCode}</span>
+          </p>
+          <p style="line-height:1.6">Este código vence en 60 minutos y solo puede usarse una vez. Si no realizaste esta solicitud, podés ignorar este correo.</p>
         </div>
       </div>
     `;

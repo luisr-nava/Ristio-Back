@@ -14,6 +14,7 @@ import { JwtModule } from '@nestjs/jwt';
 import { envs } from '../config/envs.js';
 import { OrdersAccessGuard } from './orders-access.guard.js';
 import { IdempotencyModule } from '../idempotency/idempotency.module.js';
+import { FloorsModule } from '../floors/floors.module.js';
 @Module({
   imports: [
     TypeOrmModule.forFeature([
@@ -27,6 +28,7 @@ import { IdempotencyModule } from '../idempotency/idempotency.module.js';
     ]),
     JwtModule.register({ secret: envs.jwtSecret }),
     IdempotencyModule,
+    FloorsModule,
   ],
   controllers: [AccountsController, OrdersController],
   providers: [OrdersService, OrdersAccessGuard],

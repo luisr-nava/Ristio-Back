@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   ConflictException,
   Injectable,
   NotFoundException,
@@ -16,8 +17,14 @@ import {
   ListEmployeesDto,
   UpdateEmployeeDto,
 } from './dto/employee.dto.js';
-import { Employee, EmployeeRole } from './entities/employee.entity.js';
+import { UpdateEmployeeShiftsDto } from './dto/employee-shifts.dto.js';
+import {
+  Employee,
+  EmployeeRole,
+  type EmployeeShifts,
+} from './entities/employee.entity.js';
 import { AuthService } from '../auth/auth.service.js';
+import { OPENING_HOUR_DAYS } from '../restaurants/entities/restaurant.entity.js';
 
 @Injectable()
 export class EmployeesService {
@@ -163,6 +170,32 @@ export class EmployeesService {
     return this.out(await this.find(r, id));
   }
 
+  async shifts(r: string, id: string) {
+    const employee = await this.find(r, id);
+
+    return {
+      employeeId: employee.id,
+      shifts: employee.shifts ?? [],
+    };
+  }
+
+  async updateShifts(r: string, id: string, dto: UpdateEmployeeShiftsDto) {
+    const employee = await this.find(r, id);
+
+    this.validateShifts(dto.shifts);
+    employee.shifts = dto.shifts.map((day) => ({
+      day: day.day,
+      periods: day.periods.map((period) => ({ ...period })),
+    }));
+
+    const savedEmployee = await this.repo.save(employee);
+
+    return {
+      employeeId: savedEmployee.id,
+      shifts: savedEmployee.shifts,
+    };
+  }
+
   async update(r: string, id: string, d: UpdateEmployeeDto) {
     const e = await this.find(r, id);
 
@@ -210,7 +243,7 @@ export class EmployeesService {
     const e = await this.find(r, id);
 
     if (e.deletedAt) {
-      throw new ConflictException({
+      throw new BadRequestException({
         code: 'EMPLOYEE_ARCHIVED',
         message: 'El empleado ya está archivado.',
       });
@@ -225,9 +258,20 @@ export class EmployeesService {
   }
 
   async login(d: EmployeeLoginDto) {
+    const restaurant = await this.ds
+      .getRepository(Restaurant)
+      .findOneBy({ employeeLoginUuid: d.employeeLoginUuid });
+
+    if (!restaurant) {
+      throw new UnauthorizedException({
+        code: 'INVALID_CREDENTIALS',
+        message: 'Correo electrónico o contraseña incorrectos.',
+      });
+    }
+
     const e = await this.repo.findOne({
       where: {
-        restaurantId: d.restaurantId,
+        restaurantId: restaurant.id,
         normalizedEmail: this.email(d.email),
       },
     });
@@ -238,17 +282,6 @@ export class EmployeesService {
       !e.isActive ||
       !(await bcrypt.compare(d.password, e.passwordHash))
     ) {
-      throw new UnauthorizedException({
-        code: 'INVALID_CREDENTIALS',
-        message: 'Correo electrónico o contraseña incorrectos.',
-      });
-    }
-
-    const restaurant = await this.ds
-      .getRepository(Restaurant)
-      .findOneBy({ id: d.restaurantId });
-
-    if (!restaurant) {
       throw new UnauthorizedException({
         code: 'INVALID_CREDENTIALS',
         message: 'Correo electrónico o contraseña incorrectos.',
@@ -290,5 +323,50 @@ export class EmployeesService {
     }
 
     return e;
+  }
+
+  private validateShifts(
+    value: UpdateEmployeeShiftsDto['shifts'],
+  ): asserts value is EmployeeShifts {
+    if (!Array.isArray(value) || value.length !== OPENING_HOUR_DAYS.length) {
+      throw new BadRequestException({
+        code: 'INVALID_EMPLOYEE_SHIFTS',
+        message: 'Debés configurar exactamente los siete días de la semana.',
+      });
+    }
+
+    const seenDays = new Set<string>();
+
+    for (const entry of value) {
+      if (
+        !entry ||
+        !OPENING_HOUR_DAYS.includes(entry.day) ||
+        seenDays.has(entry.day) ||
+        !Array.isArray(entry.periods)
+      ) {
+        throw new BadRequestException({
+          code: 'INVALID_EMPLOYEE_SHIFTS',
+          message: 'Los días y turnos no son válidos.',
+        });
+      }
+
+      seenDays.add(entry.day);
+
+      for (const period of entry.periods) {
+        if (period.start === period.end) {
+          throw new BadRequestException({
+            code: 'INVALID_EMPLOYEE_SHIFTS',
+            message: 'Un turno debe tener una duración positiva.',
+          });
+        }
+      }
+    }
+
+    if (seenDays.size !== OPENING_HOUR_DAYS.length) {
+      throw new BadRequestException({
+        code: 'INVALID_EMPLOYEE_SHIFTS',
+        message: 'Debés incluir cada día de la semana una sola vez.',
+      });
+    }
   }
 }

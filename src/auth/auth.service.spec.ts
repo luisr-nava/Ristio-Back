@@ -37,6 +37,9 @@ function createService(user: User, googleIdentity: AuthIdentity | null = null) {
   const identityRepository = {
     findOneBy: vi.fn().mockResolvedValue(googleIdentity),
   };
+  const restaurantRepository = {
+    findOne: vi.fn().mockResolvedValue(null),
+  };
   const refreshQuery = {
     update: vi.fn(),
     set: vi.fn(),
@@ -51,6 +54,8 @@ function createService(user: User, googleIdentity: AuthIdentity | null = null) {
   const refreshRepository = {
     createQueryBuilder: vi.fn().mockReturnValue(refreshQuery),
   };
+  const cloudinaryService = { removeRestaurantImage: vi.fn() };
+  const restaurantDataCleanup = { deleteRestaurantData: vi.fn() };
   const manager = {
     getRepository: vi.fn((entity: unknown) => {
       if (entity === User) return userRepository;
@@ -70,11 +75,13 @@ function createService(user: User, googleIdentity: AuthIdentity | null = null) {
     identityRepository as never,
     {} as never,
     {} as never,
-    {} as never,
+    restaurantRepository as never,
     refreshRepository as never,
     dataSource as unknown as DataSource,
     { signAsync: vi.fn() } as never,
     {} as never,
+    cloudinaryService as never,
+    restaurantDataCleanup as never,
   );
 
   return {
@@ -82,11 +89,29 @@ function createService(user: User, googleIdentity: AuthIdentity | null = null) {
     authRepository,
     userRepository,
     identityRepository,
+    restaurantRepository,
     refreshQuery,
   };
 }
 
 describe('AuthService configuration operations', () => {
+  it('exposes only whether the session has a local password', async () => {
+    const googleOnly = createUser();
+    const local = createUser({ password: 'bcrypt-hash' });
+
+    const googleSession = await createService(googleOnly).service.getAuthenticatedSession(
+      googleOnly,
+    );
+    const localSession = await createService(local).service.getAuthenticatedSession(
+      local,
+    );
+
+    expect(googleSession.user).toMatchObject({ hasLocalPassword: false });
+    expect(localSession.user).toMatchObject({ hasLocalPassword: true });
+    expect(googleSession.user).not.toHaveProperty('password');
+    expect(localSession.user).not.toHaveProperty('password');
+  });
+
   it('updates only the profile resolved from the authenticated user id', async () => {
     const user = createUser();
     const { service, authRepository } = createService(user);
@@ -106,6 +131,7 @@ describe('AuthService configuration operations', () => {
         email: 'owner@example.com',
         image: null,
         emailVerified: true,
+        hasLocalPassword: false,
       },
     });
   });

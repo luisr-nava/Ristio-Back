@@ -33,10 +33,14 @@ export type OpeningHours = Array<{
 }>;
 
 @Index(['ownerId'], { unique: true })
+@Index(['employeeLoginUuid'], { unique: true })
 @Entity('restaurant')
 export class Restaurant {
   @PrimaryGeneratedColumn('uuid')
   id: string;
+
+  @Column({ type: 'uuid' })
+  employeeLoginUuid: string;
 
   @Column()
   name: string;

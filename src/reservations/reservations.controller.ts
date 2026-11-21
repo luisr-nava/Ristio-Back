@@ -46,7 +46,7 @@ export class ReservationsController {
   @Post('shifts')
   async createShift(@Req() request: any, @Body() dto: CreateReservationShiftDto) {
     const result = await this.service.createShift(request.restaurant.id, dto);
-    this.emitReservationUpdate(request.restaurant.id);
+    this.emitReservationUpdate(request.restaurant.id, { kind: 'shifts' });
     return result;
   }
 
@@ -62,7 +62,7 @@ export class ReservationsController {
   @Delete('shifts/:id')
   async removeShift(@Req() request: any, @Param('id') id: string) {
     const result = await this.service.removeShift(request.restaurant.id, id);
-    this.emitReservationUpdate(request.restaurant.id);
+    this.emitReservationUpdate(request.restaurant.id, { kind: 'shifts' });
     return result;
   }
 
@@ -85,7 +85,11 @@ export class ReservationsController {
   @Post()
   async create(@Req() request: any, @Body() dto: CreateReservationDto) {
     const result = await this.service.create(request.restaurant.id, dto);
-    this.emitReservationUpdate(request.restaurant.id);
+    this.emitReservationUpdate(request.restaurant.id, {
+      kind: 'reservation',
+      action: 'created',
+      reservation: result,
+    });
     return result;
   }
 
@@ -112,7 +116,7 @@ export class ReservationsController {
     dto: UpdateReservationShiftDto,
   ) {
     const result = await this.service.updateShift(restaurantId, id, dto);
-    this.emitReservationUpdate(restaurantId);
+    this.emitReservationUpdate(restaurantId, { kind: 'shifts' });
     return result;
   }
 
@@ -122,21 +126,33 @@ export class ReservationsController {
     dto: UpdateReservationDto,
   ) {
     const result = await this.service.update(restaurantId, id, dto);
-    this.emitReservationUpdate(restaurantId);
+    this.emitReservationUpdate(restaurantId, {
+      kind: 'reservation',
+      action: 'updated',
+      reservation: result,
+    });
     return result;
   }
 
   private async removeReservationAndEmit(restaurantId: string, id: string) {
     const result = await this.service.remove(restaurantId, id);
-    this.emitReservationUpdate(restaurantId);
+    this.emitReservationUpdate(restaurantId, {
+      kind: 'reservation',
+      action: 'deleted',
+      reservationId: id,
+      deletedAt: result.deletedAt,
+    });
     return result;
   }
 
-  private emitReservationUpdate(restaurantId: string) {
+  private emitReservationUpdate(
+    restaurantId: string,
+    payload: Record<string, unknown> = {},
+  ) {
     this.realtime.emitToRestaurant(
       restaurantId,
       REALTIME_EVENTS.RESERVATION_UPDATED,
-      {},
+      payload,
     );
   }
 }

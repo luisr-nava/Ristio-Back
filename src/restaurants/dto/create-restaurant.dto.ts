@@ -4,7 +4,6 @@ import {
   IsEmail,
   IsOptional,
   IsString,
-  Length,
   Matches,
   MaxLength,
   MinLength,
@@ -52,26 +51,6 @@ class IsIsoCurrencyCodeConstraint implements ValidatorConstraintInterface {
   }
 }
 
-@ValidatorConstraint({ name: 'isIanaTimezone', async: false })
-class IsIanaTimezoneConstraint implements ValidatorConstraintInterface {
-  validate(value: unknown): boolean {
-    if (typeof value !== 'string' || value.length === 0) {
-      return false;
-    }
-
-    try {
-      Intl.DateTimeFormat('en-US', { timeZone: value });
-      return true;
-    } catch {
-      return false;
-    }
-  }
-
-  defaultMessage(): string {
-    return 'timezone debe ser una zona horaria IANA válida.';
-  }
-}
-
 export class CreateRestaurantDto {
   @Transform(trimOptional)
   @IsString()
@@ -98,12 +77,6 @@ export class CreateRestaurantDto {
   })
   @Validate(IsIsoCurrencyCodeConstraint)
   currency: string;
-
-  @Transform(trimOptional)
-  @IsString()
-  @Length(3, 100)
-  @Validate(IsIanaTimezoneConstraint)
-  timezone: string;
 
   @Transform(trimOptional)
   @IsOptional()

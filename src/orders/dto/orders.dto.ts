@@ -23,6 +23,15 @@ import {
 } from '../entities/account.entity.js';
 import { OrderKitchenStatus } from '../entities/order.entity.js';
 
+export enum OrderAction {
+  FULFILL = 'FULFILL',
+}
+
+export enum OrderFulfillmentStatus {
+  PENDING = 'PENDING',
+  FULFILLED = 'FULFILLED',
+}
+
 export class CreateAccountDto {
   @IsEnum(AccountServiceType) serviceType: AccountServiceType;
 
@@ -77,6 +86,8 @@ export class CreateOrderDto {
 }
 
 export class UpdateOrderDto {
+  @IsOptional() @IsEnum(OrderAction) action?: OrderAction;
+
   @IsOptional() @IsEnum(OrderKitchenStatus) kitchenStatus?: OrderKitchenStatus;
 
   @IsOptional() @IsString() @MaxLength(1000) notes?: string;
@@ -125,6 +136,10 @@ export class ListOrdersDto {
   serviceTypes?: AccountServiceType[];
 
   @IsOptional() @IsEnum(AccountStatus) accountStatus?: AccountStatus;
+
+  @IsOptional()
+  @IsEnum(OrderFulfillmentStatus)
+  fulfillmentStatus?: OrderFulfillmentStatus;
 
   @IsOptional()
   @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))

@@ -6,6 +6,9 @@ import { AddReservationOperationalStatuses1768089600000 } from '../database/migr
 import { AddReservationAvailabilityIndex1768176000000 } from '../database/migrations/1768176000000-add-reservation-availability-index.js';
 import { AddReservationLocations1768262400000 } from '../database/migrations/1768262400000-add-reservation-locations.js';
 import { AddGuestIdempotencyKeys1794355200000 } from '../database/migrations/1794355200000-add-guest-idempotency-keys.js';
+import { AddOrderFulfilledAt1794700800000 } from '../database/migrations/1794700800000-add-order-fulfilled-at.js';
+import { AddDestructiveActionOtps1794787200000 } from '../database/migrations/1794787200000-add-destructive-action-otps.js';
+import { AddEmployeeShifts1794873600000 } from '../database/migrations/1794873600000-add-employee-shifts.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -39,6 +42,9 @@ export const typeORMConfig = (
       AddReservationAvailabilityIndex1768176000000,
       AddReservationLocations1768262400000,
       AddGuestIdempotencyKeys1794355200000,
+      AddOrderFulfilledAt1794700800000,
+      AddDestructiveActionOtps1794787200000,
+      AddEmployeeShifts1794873600000,
     ],
 
     synchronize: false,

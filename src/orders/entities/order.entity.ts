@@ -19,6 +19,7 @@ export enum OrderKitchenStatus {
 
 @Index('IDX_order_restaurant_created', ['restaurantId', 'createdAt'])
 @Index('IDX_order_account', ['accountId'])
+@Index('IDX_order_restaurant_fulfilled', ['restaurantId', 'fulfilledAt'])
 @Entity('order')
 export class Order {
   @PrimaryGeneratedColumn('uuid') id: string;
@@ -36,6 +37,7 @@ export class Order {
     default: OrderKitchenStatus.UNCONFIRMED,
   })
   kitchenStatus: OrderKitchenStatus;
+  @Column({ type: 'timestamptz', nullable: true }) fulfilledAt?: Date | null;
   @Column({ type: 'varchar', nullable: true, length: 1000 }) notes?:
     string | null;
   @Column({ type: 'uuid', nullable: true }) createdBy?: string | null;

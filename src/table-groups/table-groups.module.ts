@@ -6,6 +6,7 @@ import { TableGroupLocation } from './entities/table-group-location.entity.js';
 import { TableGroup } from './entities/table-group.entity.js';
 import { TableGroupsController } from './table-groups.controller.js';
 import { TableGroupsService } from './table-groups.service.js';
+import { FloorsModule } from '../floors/floors.module.js';
 
 @Module({
   imports: [
@@ -15,6 +16,7 @@ import { TableGroupsService } from './table-groups.service.js';
       User,
       Restaurant,
     ]),
+    FloorsModule,
   ],
   controllers: [TableGroupsController],
   providers: [TableGroupsService],

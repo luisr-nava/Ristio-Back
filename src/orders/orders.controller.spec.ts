@@ -66,6 +66,42 @@ describe('OrdersController', () => {
     expect(service.createGuestOrder).not.toHaveBeenCalled();
   });
 
+  it('includes the enriched order snapshot in realtime events when available', async () => {
+    const snapshot = {
+      id: 'order-id',
+      accountId: 'account-id',
+      kitchenStatus: 'UNCONFIRMED',
+      serviceType: 'DINE_IN',
+      items: [],
+    };
+    const service = {
+      createGuestOrder: vi.fn(),
+      createOrder: vi.fn().mockResolvedValue({
+        id: 'order-id',
+        accountId: 'account-id',
+        kitchenStatus: 'UNCONFIRMED',
+      }),
+      getOrderRealtimeSnapshot: vi.fn().mockResolvedValue(snapshot),
+      getAccountFloorIds: vi.fn().mockResolvedValue([]),
+    } as unknown as OrdersService;
+    const realtime = {
+      emitToRestaurant: vi.fn(),
+      emitToAccount: vi.fn(),
+    };
+    const controller = new OrdersController(service, realtime as any);
+
+    await controller.create(
+      { restaurant: { id: 'restaurant-id' }, user: { id: 'user-id' } },
+      dto,
+    );
+
+    expect(realtime.emitToRestaurant).toHaveBeenCalledWith(
+      'restaurant-id',
+      'order:created',
+      expect.objectContaining({ action: 'created', order: snapshot }),
+    );
+  });
+
   it('does not accept an account supplied by a guest', () => {
     const controller = new OrdersController({} as OrdersService);
 
@@ -86,5 +122,60 @@ describe('OrdersController', () => {
         key,
       ),
     ).toThrow(ForbiddenException);
+  });
+
+  it('does not emit order:updated when a fulfillment retry did not change the order', async () => {
+    const service = {
+      updateOrder: vi.fn().mockResolvedValue({
+        order: {
+          id: 'order-id',
+          accountId: 'account-id',
+          kitchenStatus: 'READY',
+          fulfilledAt: new Date('2026-11-15T12:00:00.000Z'),
+        },
+        didChange: false,
+      }),
+    } as unknown as OrdersService;
+    const realtime = {
+      emitToRestaurant: vi.fn(),
+      emitToAccount: vi.fn(),
+    };
+    const controller = new OrdersController(service, realtime as any);
+
+    const result = await controller.update(
+      { restaurant: { id: 'restaurant-id' } },
+      key,
+      { action: 'FULFILL' } as any,
+    );
+
+    expect(result.fulfilledAt).toEqual(new Date('2026-11-15T12:00:00.000Z'));
+    expect(realtime.emitToRestaurant).not.toHaveBeenCalled();
+    expect(realtime.emitToAccount).not.toHaveBeenCalled();
+  });
+
+  it('emits order:updated after a fulfillment changes the order', async () => {
+    const service = {
+      updateOrder: vi.fn().mockResolvedValue({
+        order: {
+          id: 'order-id',
+          accountId: 'account-id',
+          kitchenStatus: 'READY',
+          fulfilledAt: new Date('2026-11-15T12:00:00.000Z'),
+        },
+        didChange: true,
+      }),
+    } as unknown as OrdersService;
+    const realtime = {
+      emitToRestaurant: vi.fn(),
+      emitToAccount: vi.fn(),
+    };
+    const controller = new OrdersController(service, realtime as any);
+
+    await controller.update({ restaurant: { id: 'restaurant-id' } }, key, {
+      action: 'FULFILL',
+    } as any);
+
+    expect(realtime.emitToRestaurant).toHaveBeenCalledOnce();
+    expect(realtime.emitToAccount).toHaveBeenCalledOnce();
   });
 });
